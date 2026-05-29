@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+*.duckdb
+*.parquet
+build/
+dist/
+*.egg-info/
