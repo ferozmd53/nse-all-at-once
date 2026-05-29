@@ -5,43 +5,70 @@ from .utils import HEADERS
 
 class symbols:
 
-@staticmethod
-def _get(url):
+    @staticmethod
+    def nifty50():
 
-    session = requests.Session()
+        url = (
+            "https://www.nseindia.com/api/"
+            "equity-stockIndices"
+        )
 
-    session.get(
-        "https://www.nseindia.com",
-        headers=HEADERS,
-        timeout=30
-    )
+        params = {
+            "index": "NIFTY 50"
+        }
 
-    response = session.get(
-        url,
-        headers=HEADERS,
-        timeout=30
-    )
+        session = requests.Session()
 
-    try:
-        return response.json()
+        session.get(
+            "https://www.nseindia.com",
+            headers=HEADERS,
+            timeout=30
+        )
 
-    except Exception:
+        response = session.get(
+            url,
+            headers=HEADERS,
+            params=params,
+            timeout=30
+        )
 
-        print("NSE BLOCKED OR INVALID RESPONSE")
+        data = response.json()
 
-        print(response.text[:500])
+        result = []
 
-        return {}
+        for item in data["data"]:
+
+            if "symbol" in item:
+
+                result.append(
+                    item["symbol"]
+                )
+
+        return sorted(list(set(result)))
 
     @staticmethod
     def fo():
+
+        session = requests.Session()
+
+        session.get(
+            "https://www.nseindia.com",
+            headers=HEADERS,
+            timeout=30
+        )
 
         url = (
             "https://www.nseindia.com/api/"
             "market-data-pre-open?key=FO"
         )
 
-        data = symbols._get(url)
+        response = session.get(
+            url,
+            headers=HEADERS,
+            timeout=30
+        )
+
+        data = response.json()
 
         result = []
 
@@ -51,115 +78,8 @@ def _get(url):
                 result.append(
                     item["metadata"]["symbol"]
                 )
+
             except:
                 pass
-
-        return sorted(list(set(result)))
-
-    @staticmethod
-    def all():
-
-        url = (
-            "https://www.nseindia.com/api/"
-            "market-data-pre-open?key=ALL"
-        )
-
-        data = symbols._get(url)
-
-        result = []
-
-        for item in data["data"]:
-
-            try:
-                result.append(
-                    item["metadata"]["symbol"]
-                )
-            except:
-                pass
-
-        return sorted(list(set(result)))
-
-@staticmethod
-def nifty50():
-
-    url = (
-        "https://www.nseindia.com/api/"
-        "equity-stockIndices"
-    )
-
-    params = {
-        "index": "NIFTY 50"
-    }
-
-    session = requests.Session()
-
-    session.get(
-        "https://www.nseindia.com",
-        headers=HEADERS,
-        timeout=30
-    )
-
-    response = session.get(
-        url,
-        headers=HEADERS,
-        params=params,
-        timeout=30
-    )
-
-    data = response.json()
-
-    result = []
-
-    for item in data["data"]:
-
-        if "symbol" in item:
-
-            result.append(
-                item["symbol"]
-            )
-
-    return sorted(list(set(result)))
-
-    @staticmethod
-    def banknifty():
-
-        url = (
-            "https://www.nseindia.com/api/"
-            "equity-stockIndices?index=NIFTY%20BANK"
-        )
-
-        data = symbols._get(url)
-
-        result = []
-
-        for item in data["data"]:
-
-            if "symbol" in item:
-
-                result.append(
-                    item["symbol"]
-                )
-
-        return sorted(list(set(result)))
-
-    @staticmethod
-    def nifty500():
-
-        url = (
-            "https://www.nseindia.com/api/"
-            "equity-stockIndices?index=NIFTY%20500"
-        )
-
-        data = symbols._get(url)
-
-        result = []
-
-        for item in data["data"]:
-
-            if "symbol" in item:
-
-                result.append(
-                    item["symbol"]
-                )
 
         return sorted(list(set(result)))
