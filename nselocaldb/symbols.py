@@ -5,24 +5,33 @@ from .utils import HEADERS
 
 class symbols:
 
-    @staticmethod
-    def _get(url):
+@staticmethod
+def _get(url):
 
-        session = requests.Session()
+    session = requests.Session()
 
-        session.get(
-            "https://www.nseindia.com",
-            headers=HEADERS,
-            timeout=30
-        )
+    session.get(
+        "https://www.nseindia.com",
+        headers=HEADERS,
+        timeout=30
+    )
 
-        response = session.get(
-            url,
-            headers=HEADERS,
-            timeout=30
-        )
+    response = session.get(
+        url,
+        headers=HEADERS,
+        timeout=30
+    )
 
+    try:
         return response.json()
+
+    except Exception:
+
+        print("NSE BLOCKED OR INVALID RESPONSE")
+
+        print(response.text[:500])
+
+        return {}
 
     @staticmethod
     def fo():
