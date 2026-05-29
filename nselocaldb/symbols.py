@@ -79,27 +79,46 @@ def _get(url):
 
         return sorted(list(set(result)))
 
-    @staticmethod
-    def nifty50():
+@staticmethod
+def nifty50():
 
-        url = (
-            "https://www.nseindia.com/api/"
-            "equity-stockIndices?index=NIFTY%2050"
-        )
+    url = (
+        "https://www.nseindia.com/api/"
+        "equity-stockIndices"
+    )
 
-        data = symbols._get(url)
+    params = {
+        "index": "NIFTY 50"
+    }
 
-        result = []
+    session = requests.Session()
 
-        for item in data["data"]:
+    session.get(
+        "https://www.nseindia.com",
+        headers=HEADERS,
+        timeout=30
+    )
 
-            if "symbol" in item:
+    response = session.get(
+        url,
+        headers=HEADERS,
+        params=params,
+        timeout=30
+    )
 
-                result.append(
-                    item["symbol"]
-                )
+    data = response.json()
 
-        return sorted(list(set(result)))
+    result = []
+
+    for item in data["data"]:
+
+        if "symbol" in item:
+
+            result.append(
+                item["symbol"]
+            )
+
+    return sorted(list(set(result)))
 
     @staticmethod
     def banknifty():
