@@ -99,35 +99,19 @@ class symbols:
             "symbol": sorted(list(set(result)))
         })
 
-    @staticmethod
-    def nifty50():
+@staticmethod
+def nifty50():
 
-        url = (
-            "https://www.nseindia.com/api/"
-            "equity-stockIndices"
-        )
+    url = (
+        "https://archives.nseindia.com/content/indices/"
+        "ind_nifty50list.csv"
+    )
 
-        data = symbols._request(
-            url,
-            params={"index": "NIFTY 50"}
-        )
+    df = pd.read_csv(url)
 
-        if not data:
-            return pd.DataFrame()
-
-        result = []
-
-        for item in data["data"]:
-
-            if "symbol" in item:
-
-                result.append(
-                    item["symbol"]
-                )
-
-        return pd.DataFrame({
-            "symbol": sorted(list(set(result)))
-        })
+    return pd.DataFrame({
+        "symbol": sorted(df["Symbol"].tolist())
+    })
 
     @staticmethod
     def banknifty():
