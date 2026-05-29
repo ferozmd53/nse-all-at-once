@@ -99,46 +99,44 @@ class symbols:
             "symbol": sorted(list(set(result)))
         })
 
-@staticmethod
-def nifty50():
+    @staticmethod
+    def nifty50():
 
-    url = (
-        "https://archives.nseindia.com/content/indices/"
-        "ind_nifty50list.csv"
-    )
+        url = (
+            "https://archives.nseindia.com/content/indices/"
+            "ind_nifty50list.csv"
+        )
 
-    df = pd.read_csv(url)
+        df = pd.read_csv(url)
 
-    return pd.DataFrame({
-        "symbol": sorted(df["Symbol"].tolist())
-    })
+        return pd.DataFrame({
+            "symbol": sorted(df["Symbol"].tolist())
+        })
 
     @staticmethod
     def banknifty():
 
         url = (
-            "https://www.nseindia.com/api/"
-            "equity-stockIndices"
+            "https://archives.nseindia.com/content/indices/"
+            "ind_niftybanklist.csv"
         )
 
-        data = symbols._request(
-            url,
-            params={"index": "NIFTY BANK"}
-        )
-
-        if not data:
-            return pd.DataFrame()
-
-        result = []
-
-        for item in data["data"]:
-
-            if "symbol" in item:
-
-                result.append(
-                    item["symbol"]
-                )
+        df = pd.read_csv(url)
 
         return pd.DataFrame({
-            "symbol": sorted(list(set(result)))
+            "symbol": sorted(df["Symbol"].tolist())
+        })
+
+    @staticmethod
+    def nifty500():
+
+        url = (
+            "https://archives.nseindia.com/content/indices/"
+            "ind_nifty500list.csv"
+        )
+
+        df = pd.read_csv(url)
+
+        return pd.DataFrame({
+            "symbol": sorted(df["Symbol"].tolist())
         })
