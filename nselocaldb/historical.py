@@ -22,8 +22,7 @@ async def fetch_symbol(
     session,
     symbol,
     start,
-    end,
-    progress=False
+    end
 ):
 
     url = (
@@ -58,8 +57,7 @@ async def fetch_symbol(
 
             df["symbol"] = symbol
 
-            if progress:
-                print(symbol, "DONE")
+            print(symbol, "DONE")
 
             return df
 
@@ -71,13 +69,11 @@ async def fetch_symbol(
 async def download_historical(
     symbols,
     start,
-    end,
-    progress=False,
-    concurrency=25
+    end
 ):
 
     connector = aiohttp.TCPConnector(
-        limit=concurrency
+        limit=25
     )
 
     timeout = aiohttp.ClientTimeout(
@@ -101,8 +97,7 @@ async def download_historical(
                 session=session,
                 symbol=symbol,
                 start=start,
-                end=end,
-                progress=progress
+                end=end
             )
 
             for symbol in symbols
