@@ -1,4 +1,5 @@
 import requests
+import pandas as pd
 import time
 
 from .utils import HEADERS
@@ -17,7 +18,7 @@ class symbols:
             timeout=30
         )
 
-        time.sleep(1)
+        time.sleep(0.5)
 
         response = session.get(
             url,
@@ -27,17 +28,9 @@ class symbols:
         )
 
         try:
-
             return response.json()
 
-        except Exception:
-
-            print("NSE BLOCKED REQUEST")
-
-            print(response.status_code)
-
-            print(response.text[:300])
-
+        except:
             return {}
 
     @staticmethod
@@ -54,7 +47,7 @@ class symbols:
         )
 
         if not data:
-            return []
+            return pd.DataFrame()
 
         result = []
 
@@ -69,7 +62,9 @@ class symbols:
             except:
                 pass
 
-        return sorted(list(set(result)))
+        return pd.DataFrame({
+            "symbol": sorted(list(set(result)))
+        })
 
     @staticmethod
     def all():
@@ -85,7 +80,7 @@ class symbols:
         )
 
         if not data:
-            return []
+            return pd.DataFrame()
 
         result = []
 
@@ -100,7 +95,9 @@ class symbols:
             except:
                 pass
 
-        return sorted(list(set(result)))
+        return pd.DataFrame({
+            "symbol": sorted(list(set(result)))
+        })
 
     @staticmethod
     def nifty50():
@@ -116,7 +113,7 @@ class symbols:
         )
 
         if not data:
-            return []
+            return pd.DataFrame()
 
         result = []
 
@@ -128,7 +125,9 @@ class symbols:
                     item["symbol"]
                 )
 
-        return sorted(list(set(result)))
+        return pd.DataFrame({
+            "symbol": sorted(list(set(result)))
+        })
 
     @staticmethod
     def banknifty():
@@ -144,7 +143,7 @@ class symbols:
         )
 
         if not data:
-            return []
+            return pd.DataFrame()
 
         result = []
 
@@ -156,4 +155,6 @@ class symbols:
                     item["symbol"]
                 )
 
-        return sorted(list(set(result)))
+        return pd.DataFrame({
+            "symbol": sorted(list(set(result)))
+        })
