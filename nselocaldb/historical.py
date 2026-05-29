@@ -55,7 +55,53 @@ async def fetch_symbol(
 
             df = pd.DataFrame(rows)
 
-            df["symbol"] = symbol
+            # clean column names
+            df = df.rename(columns={
+
+                "CH_SYMBOL": "symbol",
+                "CH_SERIES": "series",
+                "mTIMESTAMP": "date",
+
+                "CH_OPENING_PRICE": "open",
+                "CH_TRADE_HIGH_PRICE": "high",
+                "CH_TRADE_LOW_PRICE": "low",
+                "CH_CLOSING_PRICE": "close",
+
+                "CH_LAST_TRADED_PRICE": "ltp",
+
+                "CH_PREVIOUS_CLS_PRICE": "prev_close",
+
+                "CH_TOT_TRADED_QTY": "volume",
+
+                "CH_TOT_TRADED_VAL": "value",
+
+                "COP_DELIV_QTY": "deliverable",
+
+                "COP_DELIV_PERC": "deliverable_percent",
+
+                "VWAP": "vwap",
+
+                "CH_TOTAL_TRADES": "trades"
+            })
+
+            # keep only clean columns
+            df = df[[
+                "symbol",
+                "series",
+                "date",
+                "open",
+                "high",
+                "low",
+                "close",
+                "ltp",
+                "prev_close",
+                "volume",
+                "value",
+                "deliverable",
+                "deliverable_percent",
+                "vwap",
+                "trades"
+            ]]
 
             print(symbol, "DONE")
 
