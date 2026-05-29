@@ -1,9 +1,21 @@
-import aiohttp
 import asyncio
+import aiohttp
 import pandas as pd
 
-from .utils import HEADERS
-from .database import create_database
+
+HEADERS = {
+    "user-agent":
+    (
+        "Mozilla/5.0 "
+        "(Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 "
+        "(KHTML, like Gecko) "
+        "Chrome/137.0.0.0 Safari/537.36"
+    ),
+
+    "accept-language": "en-US,en;q=0.9",
+    "accept": "application/json,text/plain,*/*"
+}
 
 
 async def fetch_symbol(
@@ -11,109 +23,93 @@ async def fetch_symbol(
     symbol,
     start,
     end,
-    semaphore,
-    con
+    progress=False
 ):
 
     url = (
         "https://www.nseindia.com/api/"
-        "historicalOR/"
-        "generateSecurityWiseHistoricalData"
-        f"?from={start}"
-        f"&to={end}"
-        f"&symbol={symbol}"
-        "&type=priceVolumeDeliverable"
-        "&series=ALL"
+        "historicalOR/generateSecurityWiseHistoricalData"
     )
 
-    async with semaphore:
+    params = {
+        "from": start,
+        "to": end,
+        "symbol": symbol,
+        "type": "priceVolumeDeliverable",
+        "series": "ALL"
+    }
 
-        try:
+    try:
 
-            async with session.get(
-                url,
-                headers=HEADERS,
-                timeout=60
-            ) as response:
+        async with session.get(
+            url,
+            params=params
+        ) as response:
 
-                data = await response.json()
+            data = await response.json()
 
-                if "data" not in data:
-                    return pd.DataFrame()
+            rows = data.get("data", [])
 
-                df = pd.DataFrame(data["data"])
+            if not rows:
 
-                if df.empty:
-                    return df
+                return pd.DataFrame()
 
-                df["symbol"] = symbol
+            df = pd.DataFrame(rows)
 
-                df = df.rename(columns={
-                    "CH_TIMESTAMP": "date",
-                    "CH_OPENING_PRICE": "open",
-                    "CH_TRADE_HIGH_PRICE": "high",
-                    "CH_TRADE_LOW_PRICE": "low",
-                    "CH_CLOSING_PRICE": "close",
-                    "CH_TOT_TRADED_QTY": "volume",
-                    "COP_DELIV_QTY": "deliverable",
-                    "COP_DELIV_PERC": "percent_deliverable"
-                })
+            df["symbol"] = symbol
 
-                keep = [
-                    "symbol",
-                    "date",
-                    "open",
-                    "high",
-                    "low",
-                    "close",
-                    "volume",
-                    "deliverable",
-                    "percent_deliverable"
-                ]
-
-                df = df[keep]
-
-                con.append("candles", df)
-
+            if progress:
                 print(symbol, "DONE")
 
-                return df
+            return df
 
-        except Exception as e:
-            print(symbol, e)
-            return pd.DataFrame()
+    except Exception:
+
+        return pd.DataFrame()
 
 
 async def download_historical(
     symbols,
     start,
     end,
-    db_name="market.duckdb",
-    workers=20
+    progress=False,
+    concurrency=25
 ):
 
-    con = create_database(db_name)
+    connector = aiohttp.TCPConnector(
+        limit=concurrency
+    )
 
-    semaphore = asyncio.Semaphore(workers)
-
-    connector = aiohttp.TCPConnector(limit=workers)
+    timeout = aiohttp.ClientTimeout(
+        total=60
+    )
 
     async with aiohttp.ClientSession(
-        connector=connector
+        headers=HEADERS,
+        connector=connector,
+        timeout=timeout
     ) as session:
 
+        # get NSE cookies first
+        await session.get(
+            "https://www.nseindia.com"
+        )
+
         tasks = [
+
             fetch_symbol(
-                session,
-                symbol,
-                start,
-                end,
-                semaphore,
-                con
+                session=session,
+                symbol=symbol,
+                start=start,
+                end=end,
+                progress=progress
             )
+
             for symbol in symbols
         ]
 
-        result = await asyncio.gather(*tasks)
+        result = await asyncio.gather(
+            *tasks
+        )
 
-    return result
+        return result
