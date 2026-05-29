@@ -103,7 +103,7 @@ async def fetch_symbol(
                 "trades"
             ]]
 
-            print("working")
+
 
             return df
 
