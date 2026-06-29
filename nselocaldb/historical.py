@@ -1,4 +1,4 @@
-# nselocaldb/historical.py - UPDATED VERSION
+# nselocaldb/historical.py - COMPLETE UPDATED FILE
 
 import asyncio
 import aiohttp
@@ -156,7 +156,7 @@ async def download_historical(
         return result
 
 
-# ================ NEW FUNCTION ADDED ================
+# ================ NEW FUNCTIONS ADDED ================
 
 def combine_historical_data(result):
     """
@@ -212,6 +212,7 @@ def get_historical_data(index_type="nifty50", start="20-06-2026", end="29-06-202
         "nifty50": symbols.nifty50,
         "banknifty": symbols.banknifty,
         "fo": symbols.fo,
+        "fno": symbols.fno,
         "all": symbols.all,
         "nifty500": symbols.nifty500
     }
