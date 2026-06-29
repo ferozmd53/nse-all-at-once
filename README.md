@@ -4,7 +4,7 @@
 
 #pip install --upgrade git+https://github.com/ferozmd53/nse-all-at-once.git
 
-from nselocaldb import symbols  # This is now the CLASS, not the module
+from nselocaldb import symbols 
 from nselocaldb.historical import download_historical
 import asyncio
 import pandas as pd
