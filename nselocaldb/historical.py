@@ -103,8 +103,6 @@ async def fetch_symbol(
                 "trades"
             ]]
 
-
-
             return df
 
     except Exception:
@@ -156,31 +154,9 @@ async def download_historical(
         return result
 
 
-# ========== NEW FUNCTION ADDED ==========
-
 def combine_historical_data(result):
-    """
-    Combine multiple dataframes from download_historical into one dataframe
-    
-    Args:
-        result: List of dataframes from download_historical()
-    
-    Returns:
-        Combined pandas DataFrame
-    
-    Example:
-        >>> import asyncio
-        >>> from nselocaldb import symbols
-        >>> from nselocaldb.historical import download_historical, combine_historical_data
-        >>> 
-        >>> syms = symbols.fo()["symbol"].tolist()[:10]
-        >>> result = asyncio.run(download_historical(syms, "20-06-2026", "29-06-2026"))
-        >>> df = combine_historical_data(result)
-        >>> print(df)
-    """
+    """Combine multiple dataframes into one"""
     valid_dfs = [df for df in result if not df.empty]
-    
     if valid_dfs:
         return pd.concat(valid_dfs, ignore_index=True)
-    else:
-        return pd.DataFrame()
+    return pd.DataFrame()
