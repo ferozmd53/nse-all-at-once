@@ -1,4 +1,4 @@
-# nselocaldb/symbols.py - ORIGINAL WORKING VERSION
+# nselocaldb/symbols.py - UPDATED WITH fno()
 
 import requests
 import pandas as pd
@@ -67,6 +67,11 @@ class symbols:
         return pd.DataFrame({
             "symbol": sorted(list(set(result)))
         })
+
+    @staticmethod
+    def fno():
+        """Alias for fo()"""
+        return symbols.fo()
 
     @staticmethod
     def all():
