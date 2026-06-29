@@ -67,11 +67,6 @@ class symbols:
         })
 
     @staticmethod
-    def fno():
-        """Alias for fo()"""
-        return symbols.fo()
-
-    @staticmethod
     def all():
 
         url = (
