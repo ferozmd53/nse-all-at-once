@@ -152,11 +152,3 @@ async def download_historical(
         )
 
         return result
-
-
-def combine_historical_data(result):
-    """Combine multiple dataframes into one"""
-    valid_dfs = [df for df in result if not df.empty]
-    if valid_dfs:
-        return pd.concat(valid_dfs, ignore_index=True)
-    return pd.DataFrame()
