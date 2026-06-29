@@ -1,8 +1,9 @@
 # nselocaldb/__init__.py
-
 from . import symbols
 from . import historical
 from .historical import download_historical
 
-# fno is inside symbols class, so no need to export separately
+# Import symbols class directly for easier access
+from .symbols import symbols
+
 __all__ = ['symbols', 'historical', 'download_historical']
