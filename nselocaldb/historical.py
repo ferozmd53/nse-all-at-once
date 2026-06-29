@@ -1,4 +1,4 @@
-# nselocaldb/historical.py - COMPLETE UPDATED FILE
+# nselocaldb/historical.py - ORIGINAL WORKING VERSION
 
 import asyncio
 import aiohttp
@@ -105,6 +105,8 @@ async def fetch_symbol(
                 "trades"
             ]]
 
+
+
             return df
 
     except Exception:
@@ -154,75 +156,3 @@ async def download_historical(
         )
 
         return result
-
-
-# ================ NEW FUNCTIONS ADDED ================
-
-def combine_historical_data(result):
-    """
-    Combine multiple dataframes from download_historical into one dataframe
-    
-    Args:
-        result: List of dataframes from download_historical()
-    
-    Returns:
-        Combined pandas DataFrame with all symbols
-    
-    Example:
-        >>> import asyncio
-        >>> from nselocaldb import symbols
-        >>> from nselocaldb.historical import download_historical, combine_historical_data
-        >>> 
-        >>> syms = symbols.nifty50()["symbol"].tolist()[:5]
-        >>> result = asyncio.run(download_historical(syms, "20-06-2026", "29-06-2026"))
-        >>> df = combine_historical_data(result)
-        >>> print(df)
-    """
-    # Filter out empty dataframes and combine
-    valid_dfs = [df for df in result if not df.empty]
-    
-    if valid_dfs:
-        return pd.concat(valid_dfs, ignore_index=True)
-    else:
-        return pd.DataFrame()
-
-
-def get_historical_data(index_type="nifty50", start="20-06-2026", end="29-06-2026", limit=10):
-    """
-    One-function solution to get historical data
-    
-    Args:
-        index_type: "nifty50", "banknifty", "fo", "all", "nifty500"
-        start: Start date in DD-MM-YYYY format
-        end: End date in DD-MM-YYYY format
-        limit: Number of symbols to fetch (default: 10)
-    
-    Returns:
-        Combined pandas DataFrame
-    
-    Example:
-        >>> from nselocaldb.historical import get_historical_data
-        >>> df = get_historical_data("nifty50", "20-06-2026", "29-06-2026", 5)
-        >>> print(df)
-    """
-    from nselocaldb import symbols
-    
-    # Map index types to functions
-    index_map = {
-        "nifty50": symbols.nifty50,
-        "banknifty": symbols.banknifty,
-        "fo": symbols.fo,
-        "fno": symbols.fno,
-        "all": symbols.all,
-        "nifty500": symbols.nifty500
-    }
-    
-    # Get symbols
-    get_symbols = index_map.get(index_type, symbols.nifty50)
-    syms = get_symbols()["symbol"].tolist()[:limit]
-    
-    # Download data
-    result = asyncio.run(download_historical(syms, start, end))
-    
-    # Combine and return
-    return combine_historical_data(result)
