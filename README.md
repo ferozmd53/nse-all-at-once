@@ -8,8 +8,6 @@ from nselocaldb import symbols  # This is now the CLASS, not the module
 from nselocaldb.historical import download_historical
 import asyncio
 import pandas as pd
-
-# No more symbols.symbols!
 syms = symbols.fo()["symbol"].tolist()[:10]  # ✅ WORKS!
 print(syms)
 
