@@ -1,4 +1,4 @@
-# nselocaldb/symbols.py - UPDATED VERSION
+# nselocaldb/symbols.py - COMPLETE UPDATED FILE
 
 import requests
 import pandas as pd
