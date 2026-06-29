@@ -1,5 +1,6 @@
 pip uninstall nselocaldb -y
 pip install --upgrade git+https://github.com/ferozmd53/nse-all-at-once.git
+
 from nselocaldb import symbols 
 from nselocaldb.historical import download_historical
 import asyncio
