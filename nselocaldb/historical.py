@@ -90,7 +90,10 @@ def get_hist_data(symbol, from_date, to_date):
     # Convert CH_TIMESTAMP to proper date format
     df['CH_TIMESTAMP'] = pd.to_datetime(df['CH_TIMESTAMP']).dt.strftime('%d-%b-%Y')
     
-    # Rename columns
+    # First rename CH_TIMESTAMP to mTIMESTAMP
+    df = df.rename(columns={'CH_TIMESTAMP': 'mTIMESTAMP'})
+    
+    # Then rename all other columns
     column_mapping = {
         'CH_SERIES': 'SERIES',
         'CH_OPENING_PRICE': 'OPEN',
@@ -109,10 +112,7 @@ def get_hist_data(symbol, from_date, to_date):
     }
     df = df.rename(columns=column_mapping)
     
-    # Rename CH_TIMESTAMP to mTIMESTAMP
-    df = df.rename(columns={'CH_TIMESTAMP': 'mTIMESTAMP'})
-    
-    # Select columns
+    # Select columns in correct order
     columns = ['SYMBOL', 'SERIES', 'mTIMESTAMP', 'PREV_CLOSE', 'OPEN', 'HIGH', 
                'LOW', 'LTP', 'CLOSE', 'VWAP', 'VOLUME', 'VALUE', 'NO_OF_TRADES',
                'DELIVERY_QTY', 'DELIVERY_PERCENT']
@@ -174,10 +174,13 @@ async def fetch_symbol(
                         if 'CH_TIMESTAMP' in df.columns:
                             df['CH_TIMESTAMP'] = pd.to_datetime(df['CH_TIMESTAMP']).dt.strftime('%d-%b-%Y')
                         
+                        # First rename CH_TIMESTAMP
+                        df = df.rename(columns={'CH_TIMESTAMP': 'date'})
+                        
+                        # Then rename others
                         df = df.rename(columns={
                             "CH_SYMBOL": "symbol",
                             "CH_SERIES": "series",
-                            "CH_TIMESTAMP": "date",
                             "CH_OPENING_PRICE": "open",
                             "CH_TRADE_HIGH_PRICE": "high",
                             "CH_TRADE_LOW_PRICE": "low",
