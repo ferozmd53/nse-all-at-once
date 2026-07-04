@@ -2,14 +2,12 @@ import asyncio
 import aiohttp
 import pandas as pd
 from datetime import datetime, timedelta
-from nselocaldb import symbols
-import time
-
 
 pd.set_option('display.max_rows', None)
 pd.set_option('display.max_columns', None)
 pd.set_option('display.width', None)
 pd.set_option('display.max_colwidth', None)
+
 HEADERS = {
     "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
     "accept-language": "en-US,en;q=0.9",
@@ -33,12 +31,19 @@ async def fetch_symbol(session, symbol, start, end):
             data = await response.json()
             rows = data.get("data", [])
             if not rows:
-                return pd.DataFrame()
+                return symbol, pd.DataFrame()
 
             df = pd.DataFrame(rows)
             
+            # Filter to ONLY the requested symbol
+            if 'CH_SYMBOL' in df.columns:
+                df = df[df['CH_SYMBOL'] == symbol]
+            
             if 'CH_SERIES' in df.columns:
                 df = df[df['CH_SERIES'] == 'EQ']
+
+            if df.empty:
+                return symbol, pd.DataFrame()
 
             df = df.rename(columns={
                 "CH_SYMBOL": "symbol",
@@ -74,28 +79,41 @@ async def fetch_symbol(session, symbol, start, end):
                 if col in df.columns:
                     df[col] = pd.to_numeric(df[col], errors='coerce')
 
-            return df
+            return symbol, df
 
     except Exception:
-        return pd.DataFrame()
+        return symbol, pd.DataFrame()
 
 
-async def download_historical_auto(symbols, from_date=None, to_date=None, 
-                                   extra_days=10, max_concurrent=20, verbose=False):
+async def download_historical(symbols, start, end, extra_days=10, max_concurrent=20, verbose=False):
+    """
+    Download historical data for multiple symbols
     
-    if to_date is None:
-        to_date = (datetime.now() - timedelta(days=1)).strftime('%d-%m-%Y')
+    Args:
+        symbols: List of stock symbols (e.g., ["SBIN", "RELIANCE", "TCS"])
+        start: Start date (DD-MM-YYYY)
+        end: End date (DD-MM-YYYY)
+        extra_days: Extra days before start date (default: 10)
+        max_concurrent: Max concurrent downloads (default: 20)
+        verbose: Show progress (default: False)
     
-    if from_date is None:
-        from_date_obj = datetime.now() - timedelta(days=5000)
-        from_date = from_date_obj.strftime('%d-%m-%Y')
+    Returns:
+        List of DataFrames in the SAME ORDER as symbols
+    """
     
-    user_start = datetime.strptime(from_date, '%d-%m-%Y')
-    user_end = datetime.strptime(to_date, '%d-%m-%Y')
+    if end is None:
+        end = (datetime.now() - timedelta(days=1)).strftime('%d-%m-%Y')
+    
+    if start is None:
+        start_obj = datetime.now() - timedelta(days=5000)
+        start = start_obj.strftime('%d-%m-%Y')
+    
+    user_start = datetime.strptime(start, '%d-%m-%Y')
+    user_end = datetime.strptime(end, '%d-%m-%Y')
     expanded_start = user_start - timedelta(days=extra_days)
     
     if verbose:
-        print(f"📅 {from_date} to {to_date} ({extra_days} days extra)")
+        print(f"📅 {start} to {end} ({extra_days} days extra)")
     
     # Create 90-day chunks
     chunk_size_days = 90
@@ -124,77 +142,49 @@ async def download_historical_auto(symbols, from_date=None, to_date=None,
     ) as session:
         
         await session.get("https://www.nseindia.com")
-        await asyncio.sleep(0.1)
+        await asyncio.sleep(0.3)
         await session.get("https://www.nseindia.com/report-detail/eq_security")
-        await asyncio.sleep(0.1)
+        await asyncio.sleep(0.3)
         
-        # Create tasks for all symbols and chunks
-        all_tasks = []
+        # Store results by symbol
+        symbol_data = {symbol: [] for symbol in symbols}
+        
+        # Fetch data for each symbol and chunk
         for symbol in symbols:
             for chunk in chunks:
-                task = fetch_symbol(session, symbol, chunk['start'], chunk['end'])
-                all_tasks.append((symbol, chunk, task))
-        
-        # Execute all tasks concurrently
-        results = []
-        for symbol, chunk, task in all_tasks:
-            df = await task
-            if not df.empty:
-                results.append((symbol, chunk, df))
+                sym, df = await fetch_symbol(session, symbol, chunk['start'], chunk['end'])
+                if not df.empty:
+                    symbol_data[sym].append(df)
     
-    if not results:
-        return {}
-    
-    # Combine results for each symbol
-    symbol_data = {}
-    
+    # Process each symbol's data
+    result_dfs = []
     for symbol in symbols:
-        symbol_dfs = [df for s, chunk, df in results if s == symbol]
-        
-        if not symbol_dfs:
-            symbol_data[symbol] = pd.DataFrame()
-            continue
-        
-        df_merged = pd.concat(symbol_dfs, ignore_index=True)
-        df_merged = df_merged.drop_duplicates(subset=['date'], keep='first')
-        
-        df_merged['date_obj'] = pd.to_datetime(df_merged['date'], format='%d-%b-%Y')
-        df_merged = df_merged.sort_values('date_obj')
-        
-        # Filter to user's exact date range
-        mask = (df_merged['date_obj'] >= user_start) & (df_merged['date_obj'] <= user_end)
-        df_final = df_merged[mask].copy()
-        df_final = df_final.drop(columns=['date_obj'])
-        df_final = df_final.reset_index(drop=True)
-        
-        symbol_data[symbol] = df_final
-        
-        if verbose:
-            print(f"  ✅ {symbol}: {len(df_final)} rows")
+        if symbol_data[symbol]:
+            df_merged = pd.concat(symbol_data[symbol], ignore_index=True)
+            df_merged = df_merged.drop_duplicates(subset=['date'], keep='first')
+            
+            df_merged['date_obj'] = pd.to_datetime(df_merged['date'], format='%d-%b-%Y')
+            df_merged = df_merged.sort_values('date_obj')
+            
+            mask = (df_merged['date_obj'] >= user_start) & (df_merged['date_obj'] <= user_end)
+            df_final = df_merged[mask].copy()
+            df_final = df_final.drop(columns=['date_obj'])
+            df_final = df_final.reset_index(drop=True)
+            
+            # Ensure symbol column is correct
+            if 'symbol' in df_final.columns:
+                df_final['symbol'] = symbol
+            
+            result_dfs.append(df_final)
+            
+            if verbose:
+                if not df_final.empty:
+                    print(f"  ✅ {symbol}: {len(df_final)} rows")
+                else:
+                    print(f"  ⚠️ {symbol}: No data")
+        else:
+            result_dfs.append(pd.DataFrame())
+            if verbose:
+                print(f"  ⚠️ {symbol}: No data")
     
-    return symbol_data
-
-
-# Usage
-if __name__ == "__main__":
-
-    start = time.time()
-    
-    # Multiple symbols - download all in parallel
-    syms = symbols.fo()["symbol"].tolist()[:3]
-    print(syms)
-    result = asyncio.run(
-        download_historical_auto(
-            symbols=syms,
-            from_date="01-07-2026",
-            to_date="04-07-2026",
-            extra_days=5,
-            max_concurrent=20,
-            verbose=True
-        )
-    )
-    
-    # MERGE ALL SYMBOLS INTO ONE DATAFRAME
-    final_df = pd.concat([df for df in result.values() if not df.empty], ignore_index=True)
-    print(final_df)
-
+    return result_dfs
