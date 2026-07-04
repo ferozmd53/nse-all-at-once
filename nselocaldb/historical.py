@@ -49,7 +49,7 @@ def get_hist_data(symbol, from_date, to_date):
     
     all_dfs = []
     current_date = from_date
-    max_days = 5000
+    max_days = 1000
     
     while current_date < to_date:
         next_date = current_date + timedelta(days=max_days)
