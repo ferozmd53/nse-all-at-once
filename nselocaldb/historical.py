@@ -3,11 +3,6 @@ import aiohttp
 import pandas as pd
 from datetime import datetime, timedelta
 
-pd.set_option('display.max_rows', None)
-pd.set_option('display.max_columns', None)
-pd.set_option('display.width', None)
-pd.set_option('display.max_colwidth', None)
-
 HEADERS = {
     "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
     "accept-language": "en-US,en;q=0.9",
@@ -85,16 +80,16 @@ async def fetch_symbol(session, symbol, start, end):
         return symbol, pd.DataFrame()
 
 
-async def download_historical(symbols, start, end, extra_days=10, max_concurrent=20, verbose=False):
+async def download_historical(symbols, start, end, extra_days=10, max_concurrent=25, verbose=False):
     """
-    Download historical data for multiple symbols
+    Download historical data for multiple symbols (FAST - uses 5-year chunks)
     
     Args:
         symbols: List of stock symbols (e.g., ["SBIN", "RELIANCE", "TCS"])
         start: Start date (DD-MM-YYYY)
         end: End date (DD-MM-YYYY)
         extra_days: Extra days before start date (default: 10)
-        max_concurrent: Max concurrent downloads (default: 20)
+        max_concurrent: Max concurrent downloads (default: 25)
         verbose: Show progress (default: False)
     
     Returns:
@@ -115,8 +110,8 @@ async def download_historical(symbols, start, end, extra_days=10, max_concurrent
     if verbose:
         print(f"📅 {start} to {end} ({extra_days} days extra)")
     
-    # Create 90-day chunks
-    chunk_size_days = 90
+    # FAST: Use 5-year chunks (1825 days) instead of 90-day chunks
+    chunk_size_days = 1825  # 5 years - FAST!
     chunks = []
     current_end = user_end
     
@@ -133,7 +128,7 @@ async def download_historical(symbols, start, end, extra_days=10, max_concurrent
         current_end = chunk_start - timedelta(days=1)
     
     connector = aiohttp.TCPConnector(limit=max_concurrent)
-    timeout = aiohttp.ClientTimeout(total=60)
+    timeout = aiohttp.ClientTimeout(total=120)
     
     async with aiohttp.ClientSession(
         headers=HEADERS,
@@ -146,15 +141,20 @@ async def download_historical(symbols, start, end, extra_days=10, max_concurrent
         await session.get("https://www.nseindia.com/report-detail/eq_security")
         await asyncio.sleep(0.3)
         
-        # Store results by symbol
-        symbol_data = {symbol: [] for symbol in symbols}
-        
-        # Fetch data for each symbol and chunk
+        # Create all tasks
+        tasks = []
         for symbol in symbols:
             for chunk in chunks:
-                sym, df = await fetch_symbol(session, symbol, chunk['start'], chunk['end'])
-                if not df.empty:
-                    symbol_data[sym].append(df)
+                tasks.append(fetch_symbol(session, symbol, chunk['start'], chunk['end']))
+        
+        # Execute all tasks concurrently
+        results = await asyncio.gather(*tasks)
+        
+        # Group results by symbol
+        symbol_data = {symbol: [] for symbol in symbols}
+        for sym, df in results:
+            if not df.empty and sym in symbol_data:
+                symbol_data[sym].append(df)
     
     # Process each symbol's data
     result_dfs = []
@@ -171,7 +171,6 @@ async def download_historical(symbols, start, end, extra_days=10, max_concurrent
             df_final = df_final.drop(columns=['date_obj'])
             df_final = df_final.reset_index(drop=True)
             
-            # Ensure symbol column is correct
             if 'symbol' in df_final.columns:
                 df_final['symbol'] = symbol
             
