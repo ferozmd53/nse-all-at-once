@@ -77,7 +77,7 @@ def get_hist_data(symbol, from_date, to_date):
                 if not df.empty:
                     all_dfs.append(df)
         
-        current_date = next_date + timedelta(days=1)
+        current_date = next_date + timedelta(days=0)
         time.sleep(2)
     
     if not all_dfs:
