@@ -1,4 +1,4 @@
-from . import symbols
-from .historical import download_historical, get_hist_data
+from .historical import download_historical
+from .symbols import symbols
 
-__all__ = ['symbols', 'download_historical', 'get_hist_data']
+__all__ = ["download_historical", "symbols"]
