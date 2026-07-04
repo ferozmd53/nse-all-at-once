@@ -87,6 +87,9 @@ def get_hist_data(symbol, from_date, to_date):
     df = df.drop_duplicates(subset=['CH_TIMESTAMP', 'CH_SYMBOL'], keep='first')
     df = df.sort_values('CH_TIMESTAMP')
     
+    # Convert CH_TIMESTAMP to proper date format first
+    df['CH_TIMESTAMP'] = pd.to_datetime(df['CH_TIMESTAMP']).dt.strftime('%d-%b-%Y')
+    
     column_mapping = {
         'CH_TIMESTAMP': 'mTIMESTAMP',
         'CH_SERIES': 'SERIES',
@@ -110,8 +113,6 @@ def get_hist_data(symbol, from_date, to_date):
                'LOW', 'LTP', 'CLOSE', 'VWAP', 'VOLUME', 'VALUE', 'NO_OF_TRADES',
                'DELIVERY_QTY', 'DELIVERY_PERCENT']
     df = df[columns]
-    
-    df['mTIMESTAMP'] = df['mTIMESTAMP'].astype(str)
     
     numeric_cols = ['PREV_CLOSE', 'OPEN', 'HIGH', 'LOW', 'LTP', 'CLOSE', 'VWAP', 
                     'VOLUME', 'VALUE', 'NO_OF_TRADES', 'DELIVERY_QTY', 'DELIVERY_PERCENT']
@@ -164,6 +165,10 @@ async def fetch_symbol(
                     if 'CH_SERIES' in df.columns:
                         df = df[df['CH_SERIES'] == 'EQ']
                     
+                    # Convert date to proper format
+                    if 'CH_TIMESTAMP' in df.columns:
+                        df['CH_TIMESTAMP'] = pd.to_datetime(df['CH_TIMESTAMP']).dt.strftime('%d-%b-%Y')
+                    
                     df = df.rename(columns={
                         "CH_SYMBOL": "symbol",
                         "CH_SERIES": "series",
@@ -189,8 +194,6 @@ async def fetch_symbol(
                     ]
                     existing_cols = [col for col in columns if col in df.columns]
                     df = df[existing_cols]
-                    
-                    df['date'] = df['date'].astype(str)
                     
                     numeric_cols = ['open', 'high', 'low', 'close', 'ltp', 
                                    'prev_close', 'volume', 'value', 'deliverable', 
@@ -234,7 +237,6 @@ async def download_historical(
         timeout=timeout
     ) as session:
 
-        # Get NSE cookies first
         await session.get("https://www.nseindia.com")
         await asyncio.sleep(1)
         await session.get("https://www.nseindia.com/report-detail/eq_security")
@@ -255,7 +257,6 @@ async def download_historical(
             return_exceptions=True
         )
 
-        # Filter out exceptions and keep only DataFrames
         valid_results = []
         for r in result:
             if isinstance(r, pd.DataFrame):
