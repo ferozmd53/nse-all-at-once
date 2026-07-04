@@ -3,6 +3,11 @@ import aiohttp
 import pandas as pd
 from datetime import datetime, timedelta
 
+pd.set_option('display.max_rows', None)
+pd.set_option('display.max_columns', None)
+pd.set_option('display.width', None)
+pd.set_option('display.max_colwidth', None)
+
 HEADERS = {
     "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
     "accept-language": "en-US,en;q=0.9",
@@ -26,12 +31,9 @@ async def fetch_symbol(session, symbol, start, end):
             data = await response.json()
             rows = data.get("data", [])
             if not rows:
-                return symbol, pd.DataFrame()
+                return pd.DataFrame()
 
             df = pd.DataFrame(rows)
-            
-            if 'CH_SYMBOL' in df.columns:
-                df = df[df['CH_SYMBOL'] == symbol]  # Filter by requested symbol
             
             if 'CH_SERIES' in df.columns:
                 df = df[df['CH_SERIES'] == 'EQ']
@@ -70,10 +72,10 @@ async def fetch_symbol(session, symbol, start, end):
                 if col in df.columns:
                     df[col] = pd.to_numeric(df[col], errors='coerce')
 
-            return symbol, df
+            return df
 
     except Exception:
-        return symbol, pd.DataFrame()
+        return pd.DataFrame()
 
 
 async def download_historical(symbols, start, end, extra_days=10, max_concurrent=20, verbose=True):
@@ -89,7 +91,7 @@ async def download_historical(symbols, start, end, extra_days=10, max_concurrent
         verbose: Show progress (default: True)
     
     Returns:
-        List of DataFrames in the SAME ORDER as symbols
+        List of DataFrames for each symbol
     """
     
     if end is None:
@@ -144,38 +146,40 @@ async def download_historical(symbols, start, end, extra_days=10, max_concurrent
                 task = fetch_symbol(session, symbol, chunk['start'], chunk['end'])
                 all_tasks.append((symbol, chunk, task))
         
-        # Store results by symbol
-        symbol_data = {symbol: [] for symbol in symbols}
-        
-        # Execute all tasks and collect by symbol
+        # Execute all tasks concurrently
+        results = []
         for symbol, chunk, task in all_tasks:
-            sym, df = await task
+            df = await task
             if not df.empty:
-                symbol_data[sym].append(df)
+                results.append((symbol, chunk, df))
     
-    # Process each symbol's data
-    result_dfs = []
+    if not results:
+        return []
+    
+    # Combine results for each symbol
+    symbol_dfs = []
+    
     for symbol in symbols:
-        if symbol_data[symbol]:
-            df_merged = pd.concat(symbol_data[symbol], ignore_index=True)
-            df_merged = df_merged.drop_duplicates(subset=['date'], keep='first')
-            
-            df_merged['date_obj'] = pd.to_datetime(df_merged['date'], format='%d-%b-%Y')
-            df_merged = df_merged.sort_values('date_obj')
-            
-            # Filter to user's exact date range
-            mask = (df_merged['date_obj'] >= user_start) & (df_merged['date_obj'] <= user_end)
-            df_final = df_merged[mask].copy()
-            df_final = df_final.drop(columns=['date_obj'])
-            df_final = df_final.reset_index(drop=True)
-            
-            result_dfs.append(df_final)
-            
-            if verbose:
-                print(f"  ✅ {symbol}: {len(df_final)} rows")
-        else:
-            result_dfs.append(pd.DataFrame())
-            if verbose:
-                print(f"  ⚠️ {symbol}: No data")
+        symbol_dfs_list = [df for s, chunk, df in results if s == symbol]
+        
+        if not symbol_dfs_list:
+            continue
+        
+        df_merged = pd.concat(symbol_dfs_list, ignore_index=True)
+        df_merged = df_merged.drop_duplicates(subset=['date'], keep='first')
+        
+        df_merged['date_obj'] = pd.to_datetime(df_merged['date'], format='%d-%b-%Y')
+        df_merged = df_merged.sort_values('date_obj')
+        
+        # Filter to user's exact date range
+        mask = (df_merged['date_obj'] >= user_start) & (df_merged['date_obj'] <= user_end)
+        df_final = df_merged[mask].copy()
+        df_final = df_final.drop(columns=['date_obj'])
+        df_final = df_final.reset_index(drop=True)
+        
+        symbol_dfs.append(df_final)
+        
+        if verbose:
+            print(f"  ✅ {symbol}: {len(df_final)} rows")
     
-    return result_dfs  # Returns in SAME ORDER as symbols
+    return symbol_dfs
