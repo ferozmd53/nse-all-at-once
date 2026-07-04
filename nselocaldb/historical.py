@@ -3,11 +3,12 @@ import aiohttp
 import pandas as pd
 from io import StringIO
 from datetime import datetime, timedelta
-import pandas as pd
+
 pd.set_option('display.max_rows', None)
 pd.set_option('display.max_columns', None)
 pd.set_option('display.width', None)
 pd.set_option('display.max_colwidth', None)
+
 HEADERS = {
     "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
     "accept-language": "en-US,en;q=0.9",
@@ -41,14 +42,11 @@ async def fetch_symbol_csv(session, symbol, start, end):
             # Read CSV
             df = pd.read_csv(StringIO(csv_content))
             
-            # Clean column names - remove spaces and special characters
+            # Clean column names
             df.columns = df.columns.str.strip()
             df.columns = df.columns.str.replace('ï»¿', '')
             
-            # Print columns for debugging (only if verbose)
-            # print(f"Columns for {symbol}: {df.columns.tolist()}")
-            
-            # Map columns - EXACT match with CSV headers
+            # Map columns
             column_mapping = {
                 'Symbol': 'symbol',
                 'Series': 'series',
@@ -67,7 +65,6 @@ async def fetch_symbol_csv(session, symbol, start, end):
                 '% Dly Qt to Traded Qty': 'deliverable_percent'
             }
             
-            # Rename columns
             for old_name, new_name in column_mapping.items():
                 if old_name in df.columns:
                     df = df.rename(columns={old_name: new_name})
@@ -101,7 +98,6 @@ async def fetch_symbol_csv(session, symbol, start, end):
             
             for col in numeric_cols:
                 if col in df.columns:
-                    # Remove commas and convert to numeric
                     df[col] = df[col].astype(str).str.replace(',', '').str.strip()
                     df[col] = pd.to_numeric(df[col], errors='coerce')
             
@@ -115,7 +111,7 @@ async def fetch_symbol_csv(session, symbol, start, end):
             
             return symbol, df
 
-    except Exception as e:
+    except Exception:
         return symbol, pd.DataFrame()
 
 
@@ -231,28 +227,3 @@ async def download_historical(symbols, start, end, extra_days=10, max_concurrent
                 print(f"  ⚠️ {symbol}: No data")
     
     return result_dfs
-
-
-# Usage
-if __name__ == "__main__":
-    from nselocaldb import symbols
-    import time
-    
-    start_time = time.time()
-    
-    syms = symbols.fo()["symbol"].tolist()[2:4]
-    
-    result = asyncio.run(
-        download_historical(
-            symbols=syms,
-            start="17-09-2018",
-            end="04-07-2026",
-            extra_days=5,
-            max_concurrent=50,
-            verbose=True
-        )
-    )
-    
-    final_df = pd.concat([df for df in result if not df.empty], ignore_index=True)
-    print(final_df)
-    print(f"\n⏱️ Time: {time.time() - start_time:.2f}s")
