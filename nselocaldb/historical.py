@@ -87,12 +87,16 @@ def get_hist_data(symbol, from_date, to_date):
     df = df.drop_duplicates(subset=['CH_TIMESTAMP', 'CH_SYMBOL'], keep='first')
     df = df.sort_values('CH_TIMESTAMP')
     
-    # CRITICAL FIX: Drop NSE's raw 'mTIMESTAMP' field to avoid name collision
+    # FIX 1: Drop NSE's raw 'mTIMESTAMP' field to avoid name collision
     if 'mTIMESTAMP' in df.columns:
         df = df.drop(columns=['mTIMESTAMP'])
     
-    # Convert CH_TIMESTAMP to proper date format
-    df['CH_TIMESTAMP'] = pd.to_datetime(df['CH_TIMESTAMP']).dt.strftime('%d-%b-%Y')
+    # FIX 2: Convert UTC to IST to fix the date offset
+    df['CH_TIMESTAMP'] = (
+        pd.to_datetime(df['CH_TIMESTAMP'], utc=True)
+        .dt.tz_convert('Asia/Kolkata')
+        .dt.strftime('%d-%b-%Y')
+    )
     
     column_mapping = {
         'CH_TIMESTAMP': 'mTIMESTAMP',
@@ -170,13 +174,17 @@ async def fetch_symbol(
                         df = df[df['CH_SERIES'] == 'EQ']
                     
                     if not df.empty:
-                        # Drop any pre-existing 'date' field to avoid collision
+                        # FIX 1: Drop any pre-existing 'date' field to avoid collision
                         if 'date' in df.columns:
                             df = df.drop(columns=['date'])
                         
-                        # Convert date to proper format
+                        # FIX 2: Convert UTC to IST to fix the date offset
                         if 'CH_TIMESTAMP' in df.columns:
-                            df['CH_TIMESTAMP'] = pd.to_datetime(df['CH_TIMESTAMP']).dt.strftime('%d-%b-%Y')
+                            df['CH_TIMESTAMP'] = (
+                                pd.to_datetime(df['CH_TIMESTAMP'], utc=True)
+                                .dt.tz_convert('Asia/Kolkata')
+                                .dt.strftime('%d-%b-%Y')
+                            )
                         
                         df = df.rename(columns={
                             "CH_SYMBOL": "symbol",
