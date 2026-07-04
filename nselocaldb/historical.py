@@ -1,151 +1,180 @@
 import asyncio
 import aiohttp
 import pandas as pd
+from datetime import datetime, timedelta
 
 HEADERS = {
-    "user-agent": (
-        "Mozilla/5.0 "
-        "(Windows NT 10.0; Win64; x64) "
-        "AppleWebKit/537.36 "
-        "(KHTML, like Gecko) "
-        "Chrome/137.0.0.0 Safari/537.36"
-    ),
+    "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
     "accept-language": "en-US,en;q=0.9",
     "accept": "application/json,text/plain,*/*"
 }
 
 
-async def fetch_symbol(
-    session,
-    symbol,
-    start,
-    end
-):
-
-    url = (
-        "https://www.nseindia.com/api/"
-        "historicalOR/generateSecurityWiseHistoricalData"
-    )
-
+async def fetch_symbol(session, symbol, start, end):
+    """Fetch historical data for a single symbol"""
+    url = "https://www.nseindia.com/api/historicalOR/generateSecurityWiseHistoricalData"
     params = {
         "from": start,
         "to": end,
         "symbol": symbol,
         "type": "priceVolumeDeliverable",
-        "series": "ALL"
+        "series": "EQ"
     }
 
     try:
-
-        async with session.get(
-            url,
-            params=params
-        ) as response:
-
+        async with session.get(url, params=params) as response:
             data = await response.json()
-
             rows = data.get("data", [])
-
             if not rows:
-
                 return pd.DataFrame()
 
             df = pd.DataFrame(rows)
+            
+            if 'CH_SERIES' in df.columns:
+                df = df[df['CH_SERIES'] == 'EQ']
 
-            # clean column names
             df = df.rename(columns={
-
                 "CH_SYMBOL": "symbol",
                 "CH_SERIES": "series",
-                "mTIMESTAMP": "date",
-
+                "CH_TIMESTAMP": "date",
                 "CH_OPENING_PRICE": "open",
                 "CH_TRADE_HIGH_PRICE": "high",
                 "CH_TRADE_LOW_PRICE": "low",
                 "CH_CLOSING_PRICE": "close",
-
                 "CH_LAST_TRADED_PRICE": "ltp",
-
                 "CH_PREVIOUS_CLS_PRICE": "prev_close",
-
                 "CH_TOT_TRADED_QTY": "volume",
-
                 "CH_TOT_TRADED_VAL": "value",
-
                 "COP_DELIV_QTY": "deliverable",
-
                 "COP_DELIV_PERC": "deliverable_percent",
-
                 "VWAP": "vwap",
-
                 "CH_TOTAL_TRADES": "trades"
             })
 
-            # keep only clean columns
-            df = df[[
-                "symbol",
-                "series",
-                "date",
-                "open",
-                "high",
-                "low",
-                "close",
-                "ltp",
-                "prev_close",
-                "volume",
-                "value",
-                "deliverable",
-                "deliverable_percent",
-                "vwap",
-                "trades"
-            ]]
+            if 'date' in df.columns:
+                df['date'] = pd.to_datetime(df['date'], utc=True)
+                df['date'] = df['date'].dt.tz_convert('Asia/Kolkata')
+                df['date'] = df['date'].dt.strftime('%d-%b-%Y')
+
+            df = df[["symbol", "series", "date", "open", "high", "low", "close",
+                     "ltp", "prev_close", "volume", "value", "deliverable",
+                     "deliverable_percent", "vwap", "trades"]]
+
+            numeric_cols = ['open', 'high', 'low', 'close', 'ltp', 'prev_close',
+                           'volume', 'value', 'deliverable', 'deliverable_percent',
+                           'vwap', 'trades']
+            for col in numeric_cols:
+                if col in df.columns:
+                    df[col] = pd.to_numeric(df[col], errors='coerce')
 
             return df
 
     except Exception:
-
         return pd.DataFrame()
 
 
-async def download_historical(
-    symbols,
-    start,
-    end
-):
-
-    connector = aiohttp.TCPConnector(
-        limit=25
-    )
-
-    timeout = aiohttp.ClientTimeout(
-        total=60
-    )
-
+async def download_historical(symbols, start, end, extra_days=10, max_concurrent=20, verbose=True):
+    """
+    Download historical data for multiple symbols
+    
+    Args:
+        symbols: List of stock symbols (e.g., ["SBIN", "RELIANCE", "TCS"])
+        start: Start date (DD-MM-YYYY)
+        end: End date (DD-MM-YYYY)
+        extra_days: Extra days before start date
+        max_concurrent: Max concurrent downloads
+        verbose: Show progress (default: True)
+    
+    Returns:
+        List of DataFrames for each symbol
+    """
+    
+    if end is None:
+        end = (datetime.now() - timedelta(days=1)).strftime('%d-%m-%Y')
+    
+    if start is None:
+        start_obj = datetime.now() - timedelta(days=5000)
+        start = start_obj.strftime('%d-%m-%Y')
+    
+    user_start = datetime.strptime(start, '%d-%m-%Y')
+    user_end = datetime.strptime(end, '%d-%m-%Y')
+    expanded_start = user_start - timedelta(days=extra_days)
+    
+    if verbose:
+        print(f"📅 {start} to {end} ({extra_days} days extra)")
+    
+    # Create 90-day chunks
+    chunk_size_days = 90
+    chunks = []
+    current_end = user_end
+    
+    while current_end > expanded_start:
+        chunk_start = current_end - timedelta(days=chunk_size_days)
+        if chunk_start < expanded_start:
+            chunk_start = expanded_start
+        if chunk_start >= current_end:
+            break
+        chunks.append({
+            'start': chunk_start.strftime('%d-%m-%Y'),
+            'end': current_end.strftime('%d-%m-%Y')
+        })
+        current_end = chunk_start - timedelta(days=1)
+    
+    connector = aiohttp.TCPConnector(limit=max_concurrent)
+    timeout = aiohttp.ClientTimeout(total=60)
+    
     async with aiohttp.ClientSession(
         headers=HEADERS,
         connector=connector,
         timeout=timeout
     ) as session:
-
-        # get NSE cookies first
-        await session.get(
-            "https://www.nseindia.com"
-        )
-
-        tasks = [
-
-            fetch_symbol(
-                session=session,
-                symbol=symbol,
-                start=start,
-                end=end
-            )
-
-            for symbol in symbols
-        ]
-
-        result = await asyncio.gather(
-            *tasks
-        )
-
-        return result
+        
+        await session.get("https://www.nseindia.com")
+        await asyncio.sleep(0.3)
+        await session.get("https://www.nseindia.com/report-detail/eq_security")
+        await asyncio.sleep(0.3)
+        
+        # Create tasks for all symbols and chunks
+        all_tasks = []
+        for symbol in symbols:
+            for chunk in chunks:
+                task = fetch_symbol(session, symbol, chunk['start'], chunk['end'])
+                all_tasks.append((symbol, chunk, task))
+        
+        # Execute all tasks concurrently
+        results = []
+        for symbol, chunk, task in all_tasks:
+            df = await task
+            if not df.empty:
+                results.append((symbol, chunk, df))
+    
+    if not results:
+        return []
+    
+    # Combine results for each symbol
+    symbol_dfs = []
+    
+    for symbol in symbols:
+        symbol_dfs_list = [df for s, chunk, df in results if s == symbol]
+        
+        if not symbol_dfs_list:
+            continue
+        
+        df_merged = pd.concat(symbol_dfs_list, ignore_index=True)
+        df_merged = df_merged.drop_duplicates(subset=['date'], keep='first')
+        
+        df_merged['date_obj'] = pd.to_datetime(df_merged['date'], format='%d-%b-%Y')
+        df_merged = df_merged.sort_values('date_obj')
+        
+        # Filter to user's exact date range
+        mask = (df_merged['date_obj'] >= user_start) & (df_merged['date_obj'] <= user_end)
+        df_final = df_merged[mask].copy()
+        df_final = df_final.drop(columns=['date_obj'])
+        df_final = df_final.reset_index(drop=True)
+        
+        symbol_dfs.append(df_final)
+        
+        if verbose:
+            print(f"  ✅ {symbol}: {len(df_final)} rows")
+    
+    return symbol_dfs
