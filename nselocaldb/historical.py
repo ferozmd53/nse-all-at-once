@@ -1,6 +1,7 @@
 import asyncio
 import aiohttp
 import pandas as pd
+from io import StringIO
 from datetime import datetime, timedelta
 
 HEADERS = {
@@ -10,86 +11,108 @@ HEADERS = {
 }
 
 
-async def fetch_symbol(session, symbol, start, end):
-    """Fetch historical data for a single symbol"""
+async def fetch_symbol_csv(session, symbol, start, end):
+    """Fetch historical data for a single symbol using CSV endpoint (FASTER)"""
     url = "https://www.nseindia.com/api/historicalOR/generateSecurityWiseHistoricalData"
     params = {
         "from": start,
         "to": end,
         "symbol": symbol,
         "type": "priceVolumeDeliverable",
-        "series": "EQ"
+        "series": "EQ",
+        "csv": "true"  # CSV endpoint - returns more data per request
     }
 
     try:
         async with session.get(url, params=params) as response:
-            data = await response.json()
-            rows = data.get("data", [])
-            if not rows:
+            if response.status != 200:
                 return symbol, pd.DataFrame()
-
-            df = pd.DataFrame(rows)
+            
+            csv_content = await response.text()
+            
+            # Remove BOM if present
+            if csv_content.startswith('\ufeff'):
+                csv_content = csv_content[1:]
+            
+            df = pd.read_csv(StringIO(csv_content))
+            
+            # Clean column names
+            df.columns = df.columns.str.strip()
+            df.columns = df.columns.str.replace('ï»¿', '')
+            
+            # Map columns
+            column_mapping = {
+                'Symbol': 'symbol',
+                'Series': 'series',
+                'Date': 'date',
+                'Prev Close': 'prev_close',
+                'Open Price': 'open',
+                'High Price': 'high',
+                'Low Price': 'low',
+                'Last Price': 'ltp',
+                'Close Price': 'close',
+                'Average Price': 'vwap',
+                'Total Traded Quantity': 'volume',
+                'Turnover ₹': 'value',
+                'No. of Trades': 'trades',
+                'Deliverable Qty': 'deliverable',
+                '% Dly Qt to Traded Qty': 'deliverable_percent'
+            }
+            
+            for old_name, new_name in column_mapping.items():
+                if old_name in df.columns:
+                    df = df.rename(columns={old_name: new_name})
             
             # Filter to ONLY the requested symbol
-            if 'CH_SYMBOL' in df.columns:
-                df = df[df['CH_SYMBOL'] == symbol]
+            if 'symbol' in df.columns:
+                df = df[df['symbol'] == symbol]
             
-            if 'CH_SERIES' in df.columns:
-                df = df[df['CH_SERIES'] == 'EQ']
-
+            if 'series' in df.columns:
+                df = df[df['series'] == 'EQ']
+            
             if df.empty:
                 return symbol, pd.DataFrame()
-
-            df = df.rename(columns={
-                "CH_SYMBOL": "symbol",
-                "CH_SERIES": "series",
-                "CH_TIMESTAMP": "date",
-                "CH_OPENING_PRICE": "open",
-                "CH_TRADE_HIGH_PRICE": "high",
-                "CH_TRADE_LOW_PRICE": "low",
-                "CH_CLOSING_PRICE": "close",
-                "CH_LAST_TRADED_PRICE": "ltp",
-                "CH_PREVIOUS_CLS_PRICE": "prev_close",
-                "CH_TOT_TRADED_QTY": "volume",
-                "CH_TOT_TRADED_VAL": "value",
-                "COP_DELIV_QTY": "deliverable",
-                "COP_DELIV_PERC": "deliverable_percent",
-                "VWAP": "vwap",
-                "CH_TOTAL_TRADES": "trades"
-            })
-
+            
+            # Convert date to proper format
             if 'date' in df.columns:
-                df['date'] = pd.to_datetime(df['date'], utc=True)
-                df['date'] = df['date'].dt.tz_convert('Asia/Kolkata')
-                df['date'] = df['date'].dt.strftime('%d-%b-%Y')
-
-            df = df[["symbol", "series", "date", "open", "high", "low", "close",
-                     "ltp", "prev_close", "volume", "value", "deliverable",
-                     "deliverable_percent", "vwap", "trades"]]
-
+                try:
+                    df['date'] = pd.to_datetime(df['date'], format='%d-%b-%Y')
+                    df['date'] = df['date'].dt.strftime('%d-%b-%Y')
+                except:
+                    pass
+            
+            # Select and order columns
+            columns = ["symbol", "series", "date", "open", "high", "low", "close",
+                       "ltp", "prev_close", "volume", "value", "deliverable",
+                       "deliverable_percent", "vwap", "trades"]
+            
+            existing_cols = [col for col in columns if col in df.columns]
+            df = df[existing_cols]
+            
+            # Convert numeric columns
             numeric_cols = ['open', 'high', 'low', 'close', 'ltp', 'prev_close',
                            'volume', 'value', 'deliverable', 'deliverable_percent',
                            'vwap', 'trades']
             for col in numeric_cols:
                 if col in df.columns:
                     df[col] = pd.to_numeric(df[col], errors='coerce')
-
+            
             return symbol, df
 
-    except Exception:
+    except Exception as e:
         return symbol, pd.DataFrame()
 
 
-async def download_historical(symbols, start, end, extra_days=10, max_concurrent=25, verbose=False):
+async def download_historical(symbols, start, end, extra_days=10, max_concurrent=50, verbose=False):
     """
-    Download historical data for multiple symbols (FAST - uses 5-year chunks)
+    Download historical data for multiple symbols using CSV endpoint (FAST)
     
     Args:
         symbols: List of stock symbols (e.g., ["SBIN", "RELIANCE", "TCS"])
         start: Start date (DD-MM-YYYY)
         end: End date (DD-MM-YYYY)
         extra_days: Extra days before start date (default: 10)
-        max_concurrent: Max concurrent downloads (default: 25)
+        max_concurrent: Max concurrent downloads (default: 50)
         verbose: Show progress (default: False)
     
     Returns:
@@ -109,9 +132,10 @@ async def download_historical(symbols, start, end, extra_days=10, max_concurrent
     
     if verbose:
         print(f"📅 {start} to {end} ({extra_days} days extra)")
+        print(f"🚀 Using CSV endpoint with {max_concurrent} concurrent connections")
     
-    # FAST: Use 5-year chunks (1825 days) instead of 90-day chunks
-    chunk_size_days = 1825  # 5 years - FAST!
+    # Use 5-year chunks (CSV endpoint can handle larger chunks)
+    chunk_size_days = 1825  # 5 years
     chunks = []
     current_end = user_end
     
@@ -126,6 +150,10 @@ async def download_historical(symbols, start, end, extra_days=10, max_concurrent
             'end': current_end.strftime('%d-%m-%Y')
         })
         current_end = chunk_start - timedelta(days=1)
+    
+    if verbose:
+        print(f"📊 Created {len(chunks)} chunks of {chunk_size_days} days each")
+        print(f"📊 Total tasks: {len(symbols) * len(chunks)}")
     
     connector = aiohttp.TCPConnector(limit=max_concurrent)
     timeout = aiohttp.ClientTimeout(total=120)
@@ -145,7 +173,7 @@ async def download_historical(symbols, start, end, extra_days=10, max_concurrent
         tasks = []
         for symbol in symbols:
             for chunk in chunks:
-                tasks.append(fetch_symbol(session, symbol, chunk['start'], chunk['end']))
+                tasks.append(fetch_symbol_csv(session, symbol, chunk['start'], chunk['end']))
         
         # Execute all tasks concurrently
         results = await asyncio.gather(*tasks)
@@ -178,7 +206,7 @@ async def download_historical(symbols, start, end, extra_days=10, max_concurrent
             
             if verbose:
                 if not df_final.empty:
-                    print(f"  ✅ {symbol}: {len(df_final)} rows")
+                    print(f"  ✅ {symbol}: {len(df_final)} rows ({df_final['date'].iloc[0]} to {df_final['date'].iloc[-1]})")
                 else:
                     print(f"  ⚠️ {symbol}: No data")
         else:
