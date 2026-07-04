@@ -27,7 +27,7 @@ def get_hist_data(symbol, from_date, to_date):
         to_date: datetime.date object
     
     Returns:
-        pandas DataFrame with historical data
+        pandas DataFrame with historical data within the requested date range
     """
     session = requests.Session()
     
@@ -87,16 +87,27 @@ def get_hist_data(symbol, from_date, to_date):
     df = df.drop_duplicates(subset=['CH_TIMESTAMP', 'CH_SYMBOL'], keep='first')
     df = df.sort_values('CH_TIMESTAMP')
     
-    # FIX 1: Drop NSE's raw 'mTIMESTAMP' field to avoid name collision
+    # Drop NSE's raw 'mTIMESTAMP' field to avoid name collision
     if 'mTIMESTAMP' in df.columns:
         df = df.drop(columns=['mTIMESTAMP'])
     
-    # FIX 2: Convert UTC to IST to fix the date offset
+    # Convert UTC to IST to fix the date offset
     df['CH_TIMESTAMP'] = (
         pd.to_datetime(df['CH_TIMESTAMP'], utc=True)
         .dt.tz_convert('Asia/Kolkata')
         .dt.strftime('%d-%b-%Y')
     )
+    
+    # FILTER: Keep only data within the requested date range
+    # Convert string dates to datetime for comparison
+    df['DATE_OBJ'] = pd.to_datetime(df['CH_TIMESTAMP'], format='%d-%b-%Y')
+    
+    # Filter by date range (including the start and end dates)
+    mask = (df['DATE_OBJ'] >= pd.Timestamp(from_date)) & (df['DATE_OBJ'] <= pd.Timestamp(to_date))
+    df = df[mask]
+    
+    # Drop the temporary DATE_OBJ column
+    df = df.drop(columns=['DATE_OBJ'])
     
     column_mapping = {
         'CH_TIMESTAMP': 'mTIMESTAMP',
@@ -174,11 +185,11 @@ async def fetch_symbol(
                         df = df[df['CH_SERIES'] == 'EQ']
                     
                     if not df.empty:
-                        # FIX 1: Drop any pre-existing 'date' field to avoid collision
+                        # Drop any pre-existing 'date' field to avoid collision
                         if 'date' in df.columns:
                             df = df.drop(columns=['date'])
                         
-                        # FIX 2: Convert UTC to IST to fix the date offset
+                        # Convert UTC to IST to fix the date offset
                         if 'CH_TIMESTAMP' in df.columns:
                             df['CH_TIMESTAMP'] = (
                                 pd.to_datetime(df['CH_TIMESTAMP'], utc=True)
