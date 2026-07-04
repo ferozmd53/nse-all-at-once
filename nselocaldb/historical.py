@@ -12,7 +12,7 @@ HEADERS = {
 
 
 async def fetch_symbol_csv(session, symbol, start, end):
-    """Fetch historical data for a single symbol using CSV endpoint (FASTER)"""
+    """Fetch historical data for a single symbol using CSV endpoint"""
     url = "https://www.nseindia.com/api/historicalOR/generateSecurityWiseHistoricalData"
     params = {
         "from": start,
@@ -20,7 +20,7 @@ async def fetch_symbol_csv(session, symbol, start, end):
         "symbol": symbol,
         "type": "priceVolumeDeliverable",
         "series": "EQ",
-        "csv": "true"  # CSV endpoint - returns more data per request
+        "csv": "true"
     }
 
     try:
@@ -134,7 +134,7 @@ async def download_historical(symbols, start, end, extra_days=10, max_concurrent
         print(f"📅 {start} to {end} ({extra_days} days extra)")
         print(f"🚀 Using CSV endpoint with {max_concurrent} concurrent connections")
     
-    # Use 5-year chunks (CSV endpoint can handle larger chunks)
+    # Use 5-year chunks (CSV endpoint returns more data)
     chunk_size_days = 1825  # 5 years
     chunks = []
     current_end = user_end
@@ -206,7 +206,7 @@ async def download_historical(symbols, start, end, extra_days=10, max_concurrent
             
             if verbose:
                 if not df_final.empty:
-                    print(f"  ✅ {symbol}: {len(df_final)} rows ({df_final['date'].iloc[0]} to {df_final['date'].iloc[-1]})")
+                    print(f"  ✅ {symbol}: {len(df_final)} rows")
                 else:
                     print(f"  ⚠️ {symbol}: No data")
         else:
