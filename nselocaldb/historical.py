@@ -1,22 +1,128 @@
 import asyncio
 import aiohttp
 import pandas as pd
-
+from datetime import date, timedelta
+import time
 
 HEADERS = {
-    "user-agent":
-    (
+    "user-agent": (
         "Mozilla/5.0 "
         "(Windows NT 10.0; Win64; x64) "
         "AppleWebKit/537.36 "
         "(KHTML, like Gecko) "
         "Chrome/137.0.0.0 Safari/537.36"
     ),
-
     "accept-language": "en-US,en;q=0.9",
     "accept": "application/json,text/plain,*/*"
 }
 
+def get_hist_data(symbol, from_date, to_date):
+    """
+    Fetch historical stock data (EQ series only) from NSE
+    
+    Args:
+        symbol: Stock symbol (e.g., 'SBIN', 'RELIANCE')
+        from_date: datetime.date object
+        to_date: datetime.date object
+    
+    Returns:
+        pandas DataFrame with historical data
+    """
+    import requests
+    
+    session = requests.Session()
+    
+    headers = {
+        "accept": "*/*",
+        "accept-encoding": "gzip, deflate, br, zstd",
+        "accept-language": "en-IN,en-US;q=0.9,en-GB;q=0.8,en;q=0.7",
+        "cache-control": "no-cache",
+        "pragma": "no-cache",
+        "referer": "https://www.nseindia.com/",
+        "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+    }
+    session.headers.update(headers)
+    
+    session.get("https://www.nseindia.com/")
+    time.sleep(1)
+    session.get("https://www.nseindia.com/report-detail/eq_security")
+    time.sleep(1)
+    
+    all_dfs = []
+    current_date = from_date
+    max_days = 365
+    
+    while current_date < to_date:
+        next_date = current_date + timedelta(days=max_days)
+        if next_date > to_date:
+            next_date = to_date
+        
+        params = {
+            'symbol': symbol,
+            'from': current_date.strftime('%d-%m-%Y'),
+            'to': next_date.strftime('%d-%m-%Y'),
+            'type': 'priceVolumeDeliverable',
+            'series': 'EQ'
+        }
+        
+        response = session.get(
+            "https://www.nseindia.com/api/historicalOR/generateSecurityWiseHistoricalData",
+            params=params
+        )
+        
+        if response.status_code == 200:
+            data = response.json()
+            if 'data' in data and data['data']:
+                df = pd.DataFrame(data['data'])
+                df = df[df['CH_SERIES'] == 'EQ']
+                if not df.empty:
+                    all_dfs.append(df)
+        
+        current_date = next_date + timedelta(days=1)
+        time.sleep(2)
+    
+    if not all_dfs:
+        return pd.DataFrame()
+    
+    df = pd.concat(all_dfs, ignore_index=True)
+    df = df.drop_duplicates(subset=['CH_TIMESTAMP', 'CH_SYMBOL'], keep='first')
+    df = df.sort_values('CH_TIMESTAMP')
+    
+    column_mapping = {
+        'CH_TIMESTAMP': 'mTIMESTAMP',
+        'CH_SERIES': 'SERIES',
+        'CH_OPENING_PRICE': 'OPEN',
+        'CH_TRADE_HIGH_PRICE': 'HIGH',
+        'CH_TRADE_LOW_PRICE': 'LOW',
+        'CH_PREVIOUS_CLS_PRICE': 'PREV_CLOSE',
+        'CH_LAST_TRADED_PRICE': 'LTP',
+        'CH_CLOSING_PRICE': 'CLOSE',
+        'VWAP': 'VWAP',
+        'CH_TOT_TRADED_QTY': 'VOLUME',
+        'CH_TOT_TRADED_VAL': 'VALUE',
+        'CH_TOTAL_TRADES': 'NO_OF_TRADES',
+        'COP_DELIV_QTY': 'DELIVERY_QTY',
+        'COP_DELIV_PERC': 'DELIVERY_PERCENT',
+        'CH_SYMBOL': 'SYMBOL'
+    }
+    df = df.rename(columns=column_mapping)
+    
+    columns = ['SYMBOL', 'SERIES', 'mTIMESTAMP', 'PREV_CLOSE', 'OPEN', 'HIGH', 
+               'LOW', 'LTP', 'CLOSE', 'VWAP', 'VOLUME', 'VALUE', 'NO_OF_TRADES',
+               'DELIVERY_QTY', 'DELIVERY_PERCENT']
+    df = df[columns]
+    
+    df['mTIMESTAMP'] = df['mTIMESTAMP'].astype(str)
+    
+    numeric_cols = ['PREV_CLOSE', 'OPEN', 'HIGH', 'LOW', 'LTP', 'CLOSE', 'VWAP', 
+                    'VOLUME', 'VALUE', 'NO_OF_TRADES', 'DELIVERY_QTY', 'DELIVERY_PERCENT']
+    for col in numeric_cols:
+        if col in df.columns:
+            df[col] = pd.to_numeric(df[col], errors='coerce')
+    
+    df = df.reset_index(drop=True)
+    
+    return df
 
 async def fetch_symbol(
     session,
@@ -24,7 +130,9 @@ async def fetch_symbol(
     start,
     end
 ):
-
+    """
+    Fetch historical data for a single symbol using async
+    """
     url = (
         "https://www.nseindia.com/api/"
         "historicalOR/generateSecurityWiseHistoricalData"
@@ -35,56 +143,44 @@ async def fetch_symbol(
         "to": end,
         "symbol": symbol,
         "type": "priceVolumeDeliverable",
-        "series": "ALL"
+        "series": "EQ"
     }
 
     try:
-
         async with session.get(
             url,
             params=params
         ) as response:
 
             data = await response.json()
-
             rows = data.get("data", [])
 
             if not rows:
-
                 return pd.DataFrame()
 
             df = pd.DataFrame(rows)
+            
+            if 'CH_SERIES' in df.columns:
+                df = df[df['CH_SERIES'] == 'EQ']
 
-            # clean column names
             df = df.rename(columns={
-
                 "CH_SYMBOL": "symbol",
                 "CH_SERIES": "series",
-                "mTIMESTAMP": "date",
-
+                "CH_TIMESTAMP": "date",
                 "CH_OPENING_PRICE": "open",
                 "CH_TRADE_HIGH_PRICE": "high",
                 "CH_TRADE_LOW_PRICE": "low",
                 "CH_CLOSING_PRICE": "close",
-
                 "CH_LAST_TRADED_PRICE": "ltp",
-
                 "CH_PREVIOUS_CLS_PRICE": "prev_close",
-
                 "CH_TOT_TRADED_QTY": "volume",
-
                 "CH_TOT_TRADED_VAL": "value",
-
                 "COP_DELIV_QTY": "deliverable",
-
                 "COP_DELIV_PERC": "deliverable_percent",
-
                 "VWAP": "vwap",
-
                 "CH_TOTAL_TRADES": "trades"
             })
 
-            # keep only clean columns
             df = df[[
                 "symbol",
                 "series",
@@ -102,20 +198,23 @@ async def fetch_symbol(
                 "vwap",
                 "trades"
             ]]
+            
+            df['date'] = df['date'].astype(str)
 
             return df
 
-    except Exception:
-
+    except Exception as e:
+        print(f"Error fetching {symbol}: {e}")
         return pd.DataFrame()
-
 
 async def download_historical(
     symbols,
     start,
     end
 ):
-
+    """
+    Download historical data for multiple symbols asynchronously
+    """
     connector = aiohttp.TCPConnector(
         limit=25
     )
@@ -130,20 +229,16 @@ async def download_historical(
         timeout=timeout
     ) as session:
 
-        # get NSE cookies first
-        await session.get(
-            "https://www.nseindia.com"
-        )
+        await session.get("https://www.nseindia.com")
+        await session.get("https://www.nseindia.com/report-detail/eq_security")
 
         tasks = [
-
             fetch_symbol(
                 session=session,
                 symbol=symbol,
                 start=start,
                 end=end
             )
-
             for symbol in symbols
         ]
 
