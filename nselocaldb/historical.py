@@ -77,7 +77,7 @@ def get_hist_data(symbol, from_date, to_date):
                 if not df.empty:
                     all_dfs.append(df)
         
-        current_date = next_date + timedelta(days=0)
+        current_date = next_date + timedelta(days=1)
         time.sleep(2)
     
     if not all_dfs:
@@ -87,7 +87,11 @@ def get_hist_data(symbol, from_date, to_date):
     df = df.drop_duplicates(subset=['CH_TIMESTAMP', 'CH_SYMBOL'], keep='first')
     df = df.sort_values('CH_TIMESTAMP')
     
-    # CONVERT DATE TO PROPER FORMAT FIRST
+    # CRITICAL FIX: Drop NSE's raw 'mTIMESTAMP' field to avoid name collision
+    if 'mTIMESTAMP' in df.columns:
+        df = df.drop(columns=['mTIMESTAMP'])
+    
+    # Convert CH_TIMESTAMP to proper date format
     df['CH_TIMESTAMP'] = pd.to_datetime(df['CH_TIMESTAMP']).dt.strftime('%d-%b-%Y')
     
     column_mapping = {
@@ -166,7 +170,11 @@ async def fetch_symbol(
                         df = df[df['CH_SERIES'] == 'EQ']
                     
                     if not df.empty:
-                        # CONVERT DATE TO PROPER FORMAT
+                        # Drop any pre-existing 'date' field to avoid collision
+                        if 'date' in df.columns:
+                            df = df.drop(columns=['date'])
+                        
+                        # Convert date to proper format
                         if 'CH_TIMESTAMP' in df.columns:
                             df['CH_TIMESTAMP'] = pd.to_datetime(df['CH_TIMESTAMP']).dt.strftime('%d-%b-%Y')
                         
