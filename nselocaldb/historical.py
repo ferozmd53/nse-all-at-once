@@ -87,14 +87,8 @@ def get_hist_data(symbol, from_date, to_date):
     df = df.drop_duplicates(subset=['CH_TIMESTAMP', 'CH_SYMBOL'], keep='first')
     df = df.sort_values('CH_TIMESTAMP')
     
-    # Convert CH_TIMESTAMP to proper date format
-    df['CH_TIMESTAMP'] = pd.to_datetime(df['CH_TIMESTAMP']).dt.strftime('%d-%b-%Y')
-    
-    # First rename CH_TIMESTAMP to mTIMESTAMP
-    df = df.rename(columns={'CH_TIMESTAMP': 'mTIMESTAMP'})
-    
-    # Then rename all other columns
     column_mapping = {
+        'CH_TIMESTAMP': 'mTIMESTAMP',
         'CH_SERIES': 'SERIES',
         'CH_OPENING_PRICE': 'OPEN',
         'CH_TRADE_HIGH_PRICE': 'HIGH',
@@ -112,11 +106,12 @@ def get_hist_data(symbol, from_date, to_date):
     }
     df = df.rename(columns=column_mapping)
     
-    # Select columns in correct order
     columns = ['SYMBOL', 'SERIES', 'mTIMESTAMP', 'PREV_CLOSE', 'OPEN', 'HIGH', 
                'LOW', 'LTP', 'CLOSE', 'VWAP', 'VOLUME', 'VALUE', 'NO_OF_TRADES',
                'DELIVERY_QTY', 'DELIVERY_PERCENT']
     df = df[columns]
+    
+    df['mTIMESTAMP'] = df['mTIMESTAMP'].astype(str)
     
     numeric_cols = ['PREV_CLOSE', 'OPEN', 'HIGH', 'LOW', 'LTP', 'CLOSE', 'VWAP', 
                     'VOLUME', 'VALUE', 'NO_OF_TRADES', 'DELIVERY_QTY', 'DELIVERY_PERCENT']
@@ -169,49 +164,42 @@ async def fetch_symbol(
                     if 'CH_SERIES' in df.columns:
                         df = df[df['CH_SERIES'] == 'EQ']
                     
-                    if not df.empty:
-                        # Convert date to proper format
-                        if 'CH_TIMESTAMP' in df.columns:
-                            df['CH_TIMESTAMP'] = pd.to_datetime(df['CH_TIMESTAMP']).dt.strftime('%d-%b-%Y')
-                        
-                        # First rename CH_TIMESTAMP
-                        df = df.rename(columns={'CH_TIMESTAMP': 'date'})
-                        
-                        # Then rename others
-                        df = df.rename(columns={
-                            "CH_SYMBOL": "symbol",
-                            "CH_SERIES": "series",
-                            "CH_OPENING_PRICE": "open",
-                            "CH_TRADE_HIGH_PRICE": "high",
-                            "CH_TRADE_LOW_PRICE": "low",
-                            "CH_CLOSING_PRICE": "close",
-                            "CH_LAST_TRADED_PRICE": "ltp",
-                            "CH_PREVIOUS_CLS_PRICE": "prev_close",
-                            "CH_TOT_TRADED_QTY": "volume",
-                            "CH_TOT_TRADED_VAL": "value",
-                            "COP_DELIV_QTY": "deliverable",
-                            "COP_DELIV_PERC": "deliverable_percent",
-                            "VWAP": "vwap",
-                            "CH_TOTAL_TRADES": "trades"
-                        })
-                        
-                        columns = [
-                            "symbol", "series", "date", "open", "high", "low", 
-                            "close", "ltp", "prev_close", "volume", "value", 
-                            "deliverable", "deliverable_percent", "vwap", "trades"
-                        ]
-                        existing_cols = [col for col in columns if col in df.columns]
-                        df = df[existing_cols]
-                        
-                        numeric_cols = ['open', 'high', 'low', 'close', 'ltp', 
-                                       'prev_close', 'volume', 'value', 'deliverable', 
-                                       'deliverable_percent', 'vwap', 'trades']
-                        for col in numeric_cols:
-                            if col in df.columns:
-                                df[col] = pd.to_numeric(df[col], errors='coerce')
-                        
-                        return df
-                    return pd.DataFrame()
+                    df = df.rename(columns={
+                        "CH_SYMBOL": "symbol",
+                        "CH_SERIES": "series",
+                        "CH_TIMESTAMP": "date",
+                        "CH_OPENING_PRICE": "open",
+                        "CH_TRADE_HIGH_PRICE": "high",
+                        "CH_TRADE_LOW_PRICE": "low",
+                        "CH_CLOSING_PRICE": "close",
+                        "CH_LAST_TRADED_PRICE": "ltp",
+                        "CH_PREVIOUS_CLS_PRICE": "prev_close",
+                        "CH_TOT_TRADED_QTY": "volume",
+                        "CH_TOT_TRADED_VAL": "value",
+                        "COP_DELIV_QTY": "deliverable",
+                        "COP_DELIV_PERC": "deliverable_percent",
+                        "VWAP": "vwap",
+                        "CH_TOTAL_TRADES": "trades"
+                    })
+                    
+                    columns = [
+                        "symbol", "series", "date", "open", "high", "low", 
+                        "close", "ltp", "prev_close", "volume", "value", 
+                        "deliverable", "deliverable_percent", "vwap", "trades"
+                    ]
+                    existing_cols = [col for col in columns if col in df.columns]
+                    df = df[existing_cols]
+                    
+                    df['date'] = df['date'].astype(str)
+                    
+                    numeric_cols = ['open', 'high', 'low', 'close', 'ltp', 
+                                   'prev_close', 'volume', 'value', 'deliverable', 
+                                   'deliverable_percent', 'vwap', 'trades']
+                    for col in numeric_cols:
+                        if col in df.columns:
+                            df[col] = pd.to_numeric(df[col], errors='coerce')
+                    
+                    return df
                 else:
                     print(f"Attempt {attempt+1} for {symbol} failed with status {response.status}")
                     if attempt < retries - 1:
@@ -246,6 +234,7 @@ async def download_historical(
         timeout=timeout
     ) as session:
 
+        # Get NSE cookies first
         await session.get("https://www.nseindia.com")
         await asyncio.sleep(1)
         await session.get("https://www.nseindia.com/report-detail/eq_security")
@@ -266,6 +255,7 @@ async def download_historical(
             return_exceptions=True
         )
 
+        # Filter out exceptions and keep only DataFrames
         valid_results = []
         for r in result:
             if isinstance(r, pd.DataFrame):
