@@ -8,7 +8,6 @@ import os
 import time
 import sys
 import re
-from concurrent.futures import ThreadPoolExecutor, as_completed
 
 # ── Settings ──────────────────────────────────────────────────────────────────
 pd.set_option('display.max_rows', None)
@@ -19,7 +18,6 @@ EXCHANGE = "NSE"
 INTERVAL = Interval.in_daily
 MAX_BARS = 5000
 ATR_PERIOD = 200
-MAX_WORKERS = 5  # Parallel workers
 
 # ── Parameters ────────────────────────────────────────────────────────────────
 flipMult = 2.86
@@ -61,42 +59,29 @@ def init_db():
 
 # ── Symbol Formatting ────────────────────────────────────────────────────────
 def format_symbol(symbol):
-    """
-    Format symbol for TradingView compatibility
-    Converts: NAM-INDIA -> NAM_INDIA, BAJAJ-AUTO -> BAJAJ_AUTO
-              GVT&D -> GVT_D, M&M -> M_M
-    """
     if not symbol:
         return symbol
     
-    # Convert to string and uppercase
     symbol = str(symbol).strip().upper()
     
-    # Replace common special characters
-    symbol = symbol.replace('-', '_')   # NAM-INDIA -> NAM_INDIA
-    symbol = symbol.replace('.', '_')   # HDFC.BANK -> HDFC_BANK
-    symbol = symbol.replace('/', '_')   # RELIANCE/INFRA -> RELIANCE_INFRA
-    symbol = symbol.replace(' ', '_')   # HDFC BANK -> HDFC_BANK
-    symbol = symbol.replace('&', '_')   # GVT&D -> GVT_D, M&M -> M_M
-    symbol = symbol.replace('*', '_')   # ABC*DEF -> ABC_DEF
-    symbol = symbol.replace('+', '_')   # ABC+DEF -> ABC_DEF
-    symbol = symbol.replace('@', '_')   # ABC@DEF -> ABC_DEF
-    symbol = symbol.replace('#', '_')   # ABC#DEF -> ABC_DEF
+    symbol = symbol.replace('-', '_')
+    symbol = symbol.replace('.', '_')
+    symbol = symbol.replace('/', '_')
+    symbol = symbol.replace(' ', '_')
+    symbol = symbol.replace('&', '&')  # Keep as in fast code
+    symbol = symbol.replace('*', '_')
+    symbol = symbol.replace('+', '_')
+    symbol = symbol.replace('@', '_')
+    symbol = symbol.replace('#', '_')
     
-    # Remove any remaining special characters except underscore and alphanumeric
     symbol = re.sub(r'[^A-Z0-9_]', '', symbol)
-    
-    # Remove consecutive underscores
     symbol = re.sub(r'_+', '_', symbol)
-    
-    # Remove leading/trailing underscores
     symbol = symbol.strip('_')
     
     return symbol
 
-# ── Retry Decorator (Original style with faster delays) ────────────────────
-def retry_on_failure(max_retries=3, delay=0.5, backoff=1.5):
-    """Decorator to retry function on failure with exponential backoff"""
+# ── Retry Decorator ──────────────────────────────────────────────────────────
+def retry_on_failure(max_retries=3, delay=1, backoff=2):
     def decorator(func):
         def wrapper(*args, **kwargs):
             retries = 0
@@ -110,22 +95,19 @@ def retry_on_failure(max_retries=3, delay=0.5, backoff=1.5):
                     error_msg = str(e)
                     
                     if "Connection to remote host was lost" in error_msg or "remote host" in error_msg.lower():
-                        print(f"    ⚠️ Connection lost (attempt {retries}/{max_retries})")
+                        print(f"  ⚠️ Connection lost (attempt {retries}/{max_retries})")
                     elif "timeout" in error_msg.lower():
-                        print(f"    ⚠️ Timeout (attempt {retries}/{max_retries})")
+                        print(f"  ⚠️ Timeout (attempt {retries}/{max_retries})")
                     elif "no data" in error_msg.lower():
-                        print(f"    ⚠️ No data (attempt {retries}/{max_retries})")
-                    elif "429" in error_msg or "Too Many Requests" in error_msg:
-                        print(f"    ⚠️ Rate limited (attempt {retries}/{max_retries})")
-                        current_delay = 2.0 * retries  # Longer wait for rate limiting
+                        print(f"  ⚠️ No data (attempt {retries}/{max_retries})")
                     else:
-                        print(f"    ⚠️ Error (attempt {retries}/{max_retries}): {error_msg[:50]}")
+                        print(f"  ⚠️ Error (attempt {retries}/{max_retries}): {error_msg[:50]}")
                     
                     if retries >= max_retries:
-                        print(f"    ❌ Failed after {max_retries} attempts")
+                        print(f"  ❌ Failed after {max_retries} attempts")
                         raise
                     
-                    print(f"    🔄 Retrying in {current_delay:.1f} seconds...")
+                    print(f"  🔄 Retrying in {current_delay} seconds...")
                     time.sleep(current_delay)
                     current_delay *= backoff
                     
@@ -154,7 +136,7 @@ def get_excel_app():
         print(f"❌ Excel error: {e}")
         return None
 
-@retry_on_failure(max_retries=3, delay=0.5, backoff=1.5)
+@retry_on_failure(max_retries=3, delay=1, backoff=2)
 def get_symbols_from_excel():
     global excel_name
     
@@ -191,7 +173,7 @@ def get_symbols_from_excel():
     except Exception as e:
         raise Exception(f"Excel read error: {e}")
 
-# ── Indicator Calculations ──────────────────────────────────────────────────
+# ── FAST Indicator Calculations ────────────────────────────────────────────
 def calculate_indicators(df):
     df = df.copy()
     df['date'] = df.index.strftime('%Y-%m-%d')
@@ -201,16 +183,16 @@ def calculate_indicators(df):
     close = df["close"].values.astype(np.float64)
     n = len(df)
     
-    # ATR - Vectorized
-    tr = np.maximum(high - low, np.maximum(np.abs(high - np.roll(close, 1)), np.abs(low - np.roll(close, 1))))
+    tr = np.empty(n)
     tr[0] = high[0] - low[0]
+    for i in range(1, n):
+        tr[i] = max(high[i] - low[i], abs(high[i] - close[i-1]), abs(low[i] - close[i-1]))
     
     atr = np.full(n, np.nan)
     atr[ATR_PERIOD - 1] = np.mean(tr[:ATR_PERIOD])
     for i in range(ATR_PERIOD, n):
         atr[i] = (atr[i-1] * (ATR_PERIOD - 1) + tr[i]) / ATR_PERIOD
     
-    # Trend
     trend = np.full(n, np.nan)
     direction = np.zeros(n, dtype=int)
     bars_in = np.zeros(n, dtype=int)
@@ -275,23 +257,30 @@ def generate_signals(df):
     
     return df
 
-# ── Band Analysis ──────────────────────────────────────────────────────────
+# ── FAST Band Analysis ─────────────────────────────────────────────────────
 def calculate_band_analysis(df):
     df = df.copy()
     lookback = 20
-    
     n = len(df)
+    
+    # Initialize arrays
     days_open_above_upper = np.zeros(n, dtype=int)
     days_open_below_lower = np.zeros(n, dtype=int)
     days_close_above_upper = np.zeros(n, dtype=int)
     days_close_below_lower = np.zeros(n, dtype=int)
     
+    # Fast calculation using numpy
+    open_arr = df['open'].values
+    close_arr = df['close'].values
+    upper_arr = df['upper'].values
+    lower_arr = df['lower'].values
+    
     for i in range(lookback, n):
         start_idx = i - lookback
-        days_open_above_upper[i] = np.sum(df['open'].iloc[start_idx:i] > df['upper'].iloc[start_idx:i])
-        days_open_below_lower[i] = np.sum(df['open'].iloc[start_idx:i] < df['lower'].iloc[start_idx:i])
-        days_close_above_upper[i] = np.sum(df['close'].iloc[start_idx:i] > df['upper'].iloc[start_idx:i])
-        days_close_below_lower[i] = np.sum(df['close'].iloc[start_idx:i] < df['lower'].iloc[start_idx:i])
+        days_open_above_upper[i] = np.sum(open_arr[start_idx:i] > upper_arr[start_idx:i])
+        days_open_below_lower[i] = np.sum(open_arr[start_idx:i] < lower_arr[start_idx:i])
+        days_close_above_upper[i] = np.sum(close_arr[start_idx:i] > upper_arr[start_idx:i])
+        days_close_below_lower[i] = np.sum(close_arr[start_idx:i] < lower_arr[start_idx:i])
     
     df['days_above_upper'] = days_open_above_upper + days_close_above_upper
     df['days_below_lower'] = days_open_below_lower + days_close_below_lower
@@ -305,18 +294,30 @@ def calculate_band_analysis(df):
 def calculate_streak(df):
     df = df.copy()
     
-    close_above_upper = (df['close'] > df['upper']).astype(int)
-    close_below_lower = (df['close'] < df['lower']).astype(int)
+    streak_above = 0
+    streak_below = 0
+    df['streak_above_upper'] = 0
+    df['streak_below_lower'] = 0
     
-    streak_above = close_above_upper * (close_above_upper.groupby(
-        (close_above_upper != close_above_upper.shift()).cumsum()
-    ).cumcount() + 1)
-    df['streak_above_upper'] = streak_above.fillna(0).astype(int)
+    close = df['close'].values
+    upper = df['upper'].values
+    lower = df['lower'].values
     
-    streak_below = close_below_lower * (close_below_lower.groupby(
-        (close_below_lower != close_below_lower.shift()).cumsum()
-    ).cumcount() + 1)
-    df['streak_below_lower'] = streak_below.fillna(0).astype(int)
+    for i in range(len(df)):
+        if close[i] > upper[i]:
+            streak_above += 1
+            streak_below = 0
+        else:
+            streak_above = 0
+        
+        if close[i] < lower[i]:
+            streak_below += 1
+            streak_above = 0
+        else:
+            streak_below = 0
+        
+        df.loc[df.index[i], 'streak_above_upper'] = streak_above
+        df.loc[df.index[i], 'streak_below_lower'] = streak_below
     
     return df
 
@@ -341,8 +342,8 @@ def get_band_status(row):
     else:
         return "WITHIN_BANDS"
 
-# ── Data Download with Retry ─────────────────────────────────────────────────
-@retry_on_failure(max_retries=3, delay=0.5, backoff=1.5)
+# ── Data Download ──────────────────────────────────────────────────────────
+@retry_on_failure(max_retries=3, delay=1, backoff=2)
 def download_data(symbol):
     tv = TvDatafeed()
     df = tv.get_hist(symbol=symbol, exchange=EXCHANGE, interval=INTERVAL, n_bars=MAX_BARS)
@@ -373,6 +374,7 @@ def get_cached_data(symbol):
                     df = df.set_index('date')
                     return df
     
+    print(f"  🌐 Downloading {symbol}...")
     df = download_data(symbol)
     
     if df is not None and not df.empty:
@@ -393,72 +395,49 @@ def get_cached_data(symbol):
     
     return df
 
-# ── Process Single Symbol ──────────────────────────────────────────────────
-def process_single_symbol(symbol, idx, total):
-    try:
-        df = get_cached_data(symbol)
-        if df is not None and not df.empty:
-            df = calculate_indicators(df)
-            df = calculate_band_analysis(df)
-            df = calculate_streak(df)
-            df['symbol'] = symbol
-            df = generate_signals(df)
-            
-            df['band_status'] = df.apply(get_band_status, axis=1)
-            
-            latest = df.iloc[-1:].copy()
-            result = latest[[
-                'symbol', 'date', 'open', 'high', 'low', 'close', 'volume',
-                'trend', 'upper', 'lower', 'atr', 'trend_direction', 
-                'position', 'signal',
-                'streak_above_upper', 'streak_below_lower',
-                'band_status'
-            ]]
-            
-            return result, symbol, True, None
-        else:
-            return None, symbol, False, "No data"
-            
-    except Exception as e:
-        return None, symbol, False, str(e)[:50]
-
-# ── Process Symbols (PARALLEL) ─────────────────────────────────────────────
+# ── Process Symbols ──────────────────────────────────────────────────────────
 def process_symbols(symbols):
     results = []
     total = len(symbols)
     global processed_count
     
-    print(f"  Processing {total} symbols with {MAX_WORKERS} parallel workers...")
-    
-    with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
-        future_to_symbol = {
-            executor.submit(process_single_symbol, symbol, idx, total): (symbol, idx)
-            for idx, symbol in enumerate(symbols, 1)
-        }
-        
-        for future in as_completed(future_to_symbol):
-            symbol, idx = future_to_symbol[future]
-            try:
-                result, sym, success, error = future.result()
-                if success and result is not None:
-                    results.append(result)
-                    symbol_tokens.add(sym)
-                    processed_count += 1
-                    print(f"  ✅ [{idx}/{total}] {sym} done ({processed_count} total)")
-                else:
-                    if error:
-                        print(f"  ❌ [{idx}/{total}] {sym} - {error}")
-                    else:
-                        print(f"  ❌ [{idx}/{total}] {sym} - Failed")
-            except Exception as e:
-                print(f"  ❌ [{idx}/{total}] {symbol} - Error: {e}")
+    for idx, symbol in enumerate(symbols, 1):
+        try:
+            print(f"  [{idx}/{total}] {symbol}...")
+            
+            df = get_cached_data(symbol)
+            if df is not None and not df.empty:
+                df = calculate_indicators(df)
+                df = calculate_band_analysis(df)
+                df = calculate_streak(df)
+                df['symbol'] = symbol
+                df = generate_signals(df)
+                df['band_status'] = df.apply(get_band_status, axis=1)
+                
+                latest = df.iloc[-1:].copy()
+                results.append(latest[[
+                    'symbol', 'date', 'open', 'high', 'low', 'close', 'volume',
+                    'trend', 'upper', 'lower', 'atr', 'trend_direction', 
+                    'position', 'signal',
+                    'streak_above_upper', 'streak_below_lower',
+                    'band_status'
+                ]])
+                
+                symbol_tokens.add(symbol)
+                processed_count += 1
+                print(f"  ✅ {symbol} done ({processed_count} total)")
+            else:
+                print(f"  ❌ {symbol} - No data")
+                
+        except Exception as e:
+            print(f"  ❌ {symbol} - Error: {e}")
     
     if results:
         return pd.concat(results, ignore_index=True)
     return pd.DataFrame()
 
 # ── Update Excel Sheets ──────────────────────────────────────────────────────
-@retry_on_failure(max_retries=3, delay=0.5, backoff=1.5)
+@retry_on_failure(max_retries=3, delay=1, backoff=2)
 def update_excel_sheets(df):
     global excel_name
     
@@ -472,7 +451,7 @@ def update_excel_sheets(df):
             raise Exception("Cannot connect to Excel")
     
     try:
-        # 1. Uptrend sheet
+        # Uptrend sheet
         uptrend = df[df['trend_direction'] == 'UP']
         uptrend_display = uptrend[['symbol', 'date', 'open', 'high', 'low', 'close', 'volume',
                                    'trend', 'upper', 'lower', 'atr', 'trend_direction', 
@@ -481,17 +460,17 @@ def update_excel_sheets(df):
                                    'band_status']].copy()
         
         try:
-            sheet = excel_name.sheets["uptrend"]
-            sheet.clear()
-            sheet.range('A1').value = uptrend_display
+            sheet_uptrend = excel_name.sheets["uptrend"]
+            sheet_uptrend.clear()
+            sheet_uptrend.range('A1').value = uptrend_display
             print(f"✅ Updated uptrend: {len(uptrend)} symbols")
         except:
             excel_name.sheets.add('uptrend', after=excel_name.sheets[-1])
-            sheet = excel_name.sheets["uptrend"]
-            sheet.range('A1').value = uptrend_display
+            sheet_uptrend = excel_name.sheets["uptrend"]
+            sheet_uptrend.range('A1').value = uptrend_display
             print(f"✅ Created uptrend: {len(uptrend)} symbols")
         
-        # 2. Downtrend sheet
+        # Downtrend sheet
         downtrend = df[df['trend_direction'] == 'DOWN']
         downtrend_display = downtrend[['symbol', 'date', 'open', 'high', 'low', 'close', 'volume',
                                        'trend', 'upper', 'lower', 'atr', 'trend_direction', 
@@ -500,17 +479,17 @@ def update_excel_sheets(df):
                                        'band_status']].copy()
         
         try:
-            sheet = excel_name.sheets["downtrend"]
-            sheet.clear()
-            sheet.range('A1').value = downtrend_display
+            sheet_downtrend = excel_name.sheets["downtrend"]
+            sheet_downtrend.clear()
+            sheet_downtrend.range('A1').value = downtrend_display
             print(f"✅ Updated downtrend: {len(downtrend)} symbols")
         except:
             excel_name.sheets.add('downtrend', after=excel_name.sheets[-1])
-            sheet = excel_name.sheets["downtrend"]
-            sheet.range('A1').value = downtrend_display
+            sheet_downtrend = excel_name.sheets["downtrend"]
+            sheet_downtrend.range('A1').value = downtrend_display
             print(f"✅ Created downtrend: {len(downtrend)} symbols")
         
-        # 3. Streak Analysis sheet
+        # Streak Analysis sheet
         streak_analysis = df[(df['streak_above_upper'] > 0) | (df['streak_below_lower'] > 0)].copy()
         
         if not streak_analysis.empty:
@@ -538,9 +517,9 @@ def update_excel_sheets(df):
             print("ℹ️ No symbols with streaks > 0")
         
         print(f"\n📊 Summary:")
-        print(f"  Uptrend: {len(uptrend)} (shows streak above upper)")
-        print(f"  Downtrend: {len(downtrend)} (shows streak below lower)")
-        print(f"  Streak Analysis: {len(streak_analysis) if 'streak_analysis' in locals() else 0} (symbols with streaks > 0)")
+        print(f"  Uptrend: {len(uptrend)}")
+        print(f"  Downtrend: {len(downtrend)}")
+        print(f"  Streak Analysis: {len(streak_analysis) if 'streak_analysis' in locals() else 0}")
         print(f"  Total: {len(df)}")
         
     except Exception as e:
@@ -574,13 +553,11 @@ def check_new_symbols():
 # ── Main Loop ────────────────────────────────────────────────────────────────
 def main_loop():
     print("="*70)
-    print("MARKET ANALYSIS SYSTEM (OPTIMIZED)")
+    print("MARKET ANALYSIS SYSTEM - FAST")
     print("="*70)
     print(f"Excel file: {EXCEL_FILE}")
     print(f"Reading symbols from rows: 2 to 211")
-    print(f"Symbol format: & -> _, - -> _, etc.")
-    print(f"Parallel workers: {MAX_WORKERS}")
-    print(f"Retry attempts: 3 with 0.5s delay")
+    print(f"Retry attempts: 3 with 1s delay")
     print(f"Checking for new symbols every 15 seconds...")
     print("Press Ctrl+C to stop")
     print("="*70)
@@ -618,6 +595,5 @@ def main_loop():
             print(f"\n❌ Error in main loop: {e}")
             time.sleep(15)
 
-# ── Run ──────────────────────────────────────────────────────────────────────
 if __name__ == "__main__":
     main_loop()
