@@ -51,62 +51,6 @@ else:
     print("No symbol data returned.")
 ```
 
-Dates must use `DD-MM-YYYY`.
-
-## 2. Download historical data for NSE indices
-
-Use `download_index_historical()` to download daily OHLC history for one or more NSE indices. It returns a list of DataFrames in the same order as the supplied index names.
-
-```python
-import asyncio
-import pandas as pd
-
-from nselocaldb.historical import download_index_historical
-
-# NSE index names
-index_names = [
-    "NIFTY 50",
-    "NIFTY BANK",
-    "NIFTY FINANCIAL SERVICES",
-    "NIFTY IT"
-]
-
-# Download index history
-result = asyncio.run(
-    download_index_historical(
-        indices=index_names,
-        start="02-12-2023",
-        end="02-12-2024",
-        max_concurrent=20,
-        verbose=True
-    )
-)
-
-# Combine the non-empty DataFrames
-dataframes = [df for df in result if not df.empty]
-
-if dataframes:
-    final_df = pd.concat(dataframes, ignore_index=True)
-    print(final_df)
-else:
-    print("No index data returned.")
-```
-
-The main index columns are:
-
-| Column | Description |
-|---|---|
-| `index_name` | NSE index name |
-| `date` | Trading date |
-| `open` | Opening value |
-| `high` | Day's high value |
-| `low` | Day's low value |
-| `close` | Closing value |
-
-If NSE supplies additional fields, the result may also include volume, turnover, PE, PB, and dividend yield.
-
-Dates must use `DD-MM-YYYY`. The index downloader splits long date ranges into one-year requests and combines the results.
-
 ## Repository
 
 [https://github.com/ferozmd53/nse-all-at-once](https://github.com/ferozmd53/nse-all-at-once)
