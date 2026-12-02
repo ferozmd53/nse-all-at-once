@@ -25,10 +25,16 @@ from nselocaldb.historical import download_historical
 # Get the first 10 futures symbols
 syms = symbols.fo()["symbol"].tolist()[:10]
 
+# Get all NSE index symbols
+index_symbols = symbols.indices()["symbol"].tolist()
+
+# Combine futures symbols and index symbols
+all_symbols = syms + index_symbols
+
 # Download historical data
 result = asyncio.run(
     download_historical(
-        symbols=syms,
+        symbols=all_symbols,
         start="20-06-2026",
         end="29-06-2026",
         verbose=True
@@ -36,7 +42,7 @@ result = asyncio.run(
 )
 
 # Combine the non-empty DataFrames
-dataframes = [df for df in result if not df.empty]
+dataframes = [df for df in result if df is not None and not df.empty]
 
 if dataframes:
     final_df = pd.concat(dataframes, ignore_index=True)
