@@ -234,7 +234,6 @@ async def fetch_index_history(session, index_name, start, end):
 
             async with session.get(url, params=params) as response:
                 if response.status != 200:
-                    if response.status in (401, 403):
                     continue
                 payload = await response.json(content_type=None)
 
