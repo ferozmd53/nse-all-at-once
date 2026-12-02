@@ -459,3 +459,82 @@ async def download_index_historical(
 
     return output
 
+# ---------------------------------------------------------------------------
+# AUTOMATIC STOCK / INDEX HISTORY
+# ---------------------------------------------------------------------------
+
+async def download_market_historical(
+    items,
+    start,
+    end,
+    extra_days=10,
+    max_concurrent=50,
+    verbose=False
+):
+    """
+    Automatically download stock and index history from the correct NSE API.
+
+    Stock names go to download_historical().
+    Index names go to download_index_historical().
+
+    Args:
+        items: One name or a list mixing stock symbols and NSE index names.
+        start: Start date (DD-MM-YYYY).
+        end: End date (DD-MM-YYYY).
+        extra_days: Extra days for stock history.
+        max_concurrent: Maximum concurrent requests.
+        verbose: Print progress.
+
+    Returns:
+        List of DataFrames in the SAME ORDER as the supplied items.
+    """
+    from .symbols import symbols as symbol_catalog
+
+    if isinstance(items, str):
+        items = [items]
+
+    items = [str(item).strip() for item in items if str(item).strip()]
+    if not items:
+        return []
+
+    # NSE's official index list is used to identify index names.
+    known_indices = set(
+        symbol_catalog.indices().get("symbol", pd.Series(dtype=str))
+        .dropna()
+        .astype(str)
+        .str.strip()
+    )
+
+    index_items = [name for name in items if name in known_indices]
+    stock_items = [name for name in items if name not in known_indices]
+
+    results_by_name = {}
+
+    if stock_items:
+        if verbose:
+            print(f"\\n[AUTO] {len(stock_items)} stock symbol(s) detected")
+        stock_results = await download_historical(
+            symbols=stock_items,
+            start=start,
+            end=end,
+            extra_days=extra_days,
+            max_concurrent=max_concurrent,
+            verbose=verbose
+        )
+        results_by_name.update(zip(stock_items, stock_results))
+
+    if index_items:
+        if verbose:
+            print(f"\\n[AUTO] {len(index_items)} index name(s) detected")
+        index_results = await download_index_historical(
+            indices=index_items,
+            start=start,
+            end=end,
+            max_concurrent=max_concurrent,
+            verbose=verbose
+        )
+        results_by_name.update(zip(index_items, index_results))
+
+    # Keep the exact order requested by the caller.
+    return [results_by_name.get(name, pd.DataFrame()) for name in items]
+
