@@ -375,7 +375,6 @@ def create_adjustment_outputs(report_rows):
             subset=["symbol", "ex_date", "component_type", "ratio", "price_factor", "purpose"]
         ).sort_values(["symbol", "ex_date", "component_type"]).reset_index(drop=True)
 
-    output_dir.joinpath("corporate_actions_verified.csv").write_text("", encoding="utf-8")
     verified_path = output_dir / "corporate_actions_verified.csv"
     factors_path = output_dir / "corporate_actions_factors.csv"
     actions.to_csv(verified_path, index=False, encoding="utf-8-sig")
