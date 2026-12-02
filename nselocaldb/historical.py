@@ -234,28 +234,14 @@ async def download_historical(symbols, start, end, extra_days=10, max_concurrent
 # ---------------------------------------------------------------------------
 
 async def fetch_index_history(session, index_name, start, end):
-    """
-    Fetch historical daily OHLC data for one NSE index.
-
-    Example index_name: "NIFTY BANK", "NIFTY 50", "NIFTY IT"
-    Dates must be DD-MM-YYYY.
-
-    NSE returns index records inside:
-        data -> indexCloseOnlineRecords
-    """
+    """Fetch historical daily OHLC data for one NSE index."""
     url = "https://www.nseindia.com/api/historicalOR/indicesHistory"
-    # NSE uses the shortened official label for this index. If that
-    # returns an empty response, retry once with the full display name.
-    api_index_names = [
-        {
-            "NIFTY FINANCIAL SERVICES": "NIFTY FIN SERVICE"
-        }.get(index_name.upper(), index_name)
-    ]
+
+    api_index_names = [index_name]
     if index_name.upper() == "NIFTY FINANCIAL SERVICES":
-        api_index_names.append("NIFTY FINANCIAL SERVICES")
+        api_index_names = ["NIFTY FIN SERVICE", "NIFTY FINANCIAL SERVICES"]
 
     try:
-        payload = None
         records = []
 
         for api_index_name in api_index_names:
@@ -267,104 +253,86 @@ async def fetch_index_history(session, index_name, start, end):
 
             async with session.get(url, params=params) as response:
                 if response.status != 200:
-                    if response.status == 401 or response.status == 403:
+                    if response.status in (401, 403):
                         print(f"[INDEX WARNING] {index_name}: NSE access denied ({response.status})")
-                    return index_name, pd.DataFrame()
+                    continue
+                payload = await response.json(content_type=None)
 
-                candidate_payload = await response.json(content_type=None)
-
-            # NSE normally wraps records in data.indexCloseOnlineRecords.
-            candidate_records = (
-                candidate_payload.get("data", [])
-                if isinstance(candidate_payload, dict) else []
-            )
+            candidate_records = payload.get("data", []) if isinstance(payload, dict) else []
             if isinstance(candidate_records, dict):
                 candidate_records = candidate_records.get("indexCloseOnlineRecords", [])
             if isinstance(candidate_records, list) and candidate_records:
-                payload = candidate_payload
                 records = candidate_records
                 break
 
         if not records:
             return index_name, pd.DataFrame()
 
-            df = pd.DataFrame(records)
-            df.columns = df.columns.astype(str).str.strip()
+        df = pd.DataFrame(records)
+        df.columns = df.columns.astype(str).str.strip()
 
-            # NSE's index history API uses these EOD field names.
-            column_mapping = {
-                "EOD_TIMESTAMP": "date",
-                "EOD_INDEX_NAME": "index_name",
-                "EOD_DATE_INDEX": "date",
-                "EOD_OPEN_INDEX_VAL": "open",
-                "EOD_HIGH_INDEX_VAL": "high",
-                "EOD_LOW_INDEX_VAL": "low",
-                "EOD_CLOSE_INDEX_VAL": "close",
-                "EOD_VOLUME": "volume",
-                "EOD_TOT_TRADED_VAL": "turnover",
-                "EOD_PE": "pe",
-                "EOD_PB": "pb",
-                "EOD_DIV_YIELD": "div_yield",
-                "INDEX_NAME": "index_name"
-            }
-            df = df.rename(columns=column_mapping)
+        column_mapping = {
+            "EOD_TIMESTAMP": "date",
+            "EOD_INDEX_NAME": "index_name",
+            "EOD_DATE_INDEX": "date",
+            "EOD_OPEN_INDEX_VAL": "open",
+            "EOD_HIGH_INDEX_VAL": "high",
+            "EOD_LOW_INDEX_VAL": "low",
+            "EOD_CLOSE_INDEX_VAL": "close",
+            "EOD_VOLUME": "volume",
+            "EOD_TOT_TRADED_VAL": "turnover",
+            "EOD_PE": "pe",
+            "EOD_PB": "pb",
+            "EOD_DIV_YIELD": "div_yield",
+            "INDEX_NAME": "index_name",
+            "TIMESTAMP": "date",
+            "EOD_DATE": "date",
+            "OPEN_INDEX_VAL": "open",
+            "HIGH_INDEX_VAL": "high",
+            "LOW_INDEX_VAL": "low",
+            "CLOSE_INDEX_VAL": "close"
+        }
+        df = df.rename(columns=column_mapping)
 
-            # Handle alternate date/price names if NSE changes its response.
-            aliases = {
-                "TIMESTAMP": "date",
-                "EOD_DATE": "date",
-                "OPEN_INDEX_VAL": "open",
-                "HIGH_INDEX_VAL": "high",
-                "LOW_INDEX_VAL": "low",
-                "CLOSE_INDEX_VAL": "close"
-            }
-            for old_name, new_name in aliases.items():
-                if old_name in df.columns and new_name not in df.columns:
-                    df = df.rename(columns={old_name: new_name})
+        if "date" not in df.columns:
+            print(f"[INDEX WARNING] {index_name}: NSE response has no date column. Fields: {list(df.columns)}")
+            return index_name, pd.DataFrame()
 
-            if "date" not in df.columns:
-                return index_name, pd.DataFrame()
+        date_values = df["date"].astype(str).str.strip()
+        parsed_dates = pd.to_datetime(date_values, format="%d-%b-%Y", errors="coerce")
+        missing = parsed_dates.isna()
+        for date_format in ("%d-%m-%Y", "%Y-%m-%d", "%d/%m/%Y"):
+            if missing.any():
+                parsed_dates.loc[missing] = pd.to_datetime(
+                    date_values.loc[missing], format=date_format, errors="coerce"
+                )
+                missing = parsed_dates.isna()
 
-            # NSE index timestamps are normally DD-MMM-YYYY (e.g. 02-DEC-2026).
-            # Parse known formats explicitly to avoid Pandas' per-value inference warning.
-            date_values = df["date"].astype(str).str.strip()
-            parsed_dates = pd.to_datetime(
-                date_values, format="%d-%b-%Y", errors="coerce"
-            )
-            missing_dates = parsed_dates.isna()
-            for date_format in ("%d-%m-%Y", "%Y-%m-%d"):
-                if missing_dates.any():
-                    parsed_dates.loc[missing_dates] = pd.to_datetime(
-                        date_values.loc[missing_dates],
-                        format=date_format,
-                        errors="coerce"
-                    )
-                    missing_dates = parsed_dates.isna()
-            df["date"] = parsed_dates
-            df = df.dropna(subset=["date"])
+        df["date"] = parsed_dates
+        df = df.dropna(subset=["date"])
+        if df.empty:
+            return index_name, pd.DataFrame()
 
-            numeric_cols = [
-                "open", "high", "low", "close", "volume",
-                "turnover", "pe", "pb", "div_yield"
-            ]
-            for col in numeric_cols:
-                if col in df.columns:
-                    df[col] = pd.to_numeric(
-                        df[col].astype(str).str.replace(",", "", regex=False).str.strip(),
-                        errors="coerce"
-                    )
+        numeric_cols = [
+            "open", "high", "low", "close", "volume",
+            "turnover", "pe", "pb", "div_yield"
+        ]
+        for col in numeric_cols:
+            if col in df.columns:
+                df[col] = pd.to_numeric(
+                    df[col].astype(str).str.replace(",", "", regex=False).str.strip(),
+                    errors="coerce"
+                )
 
-            # Keep the caller's requested name in the returned DataFrame.
-            df["index_name"] = index_name
-
-            ordered = [
-                "index_name", "date", "open", "high", "low", "close",
-                "volume", "turnover", "pe", "pb", "div_yield"
-            ]
-            df = df[[col for col in ordered if col in df.columns]]
-            df = df.sort_values("date").drop_duplicates(subset=["date"], keep="last")
-            df["date"] = df["date"].dt.strftime("%d-%b-%Y")
-            return index_name, df.reset_index(drop=True)
+        df["index_name"] = index_name
+        ordered = [
+            "index_name", "date", "open", "high", "low", "close",
+            "volume", "turnover", "pe", "pb", "div_yield"
+        ]
+        df = df[[col for col in ordered if col in df.columns]]
+        df = df.sort_values("date").drop_duplicates(subset=["date"], keep="last")
+        df["date"] = df["date"].dt.strftime("%d-%b-%Y")
+        return index_name, df.reset_index(drop=True)
 
     except Exception as exc:
         print(f"[INDEX WARNING] {index_name}: {exc}")
