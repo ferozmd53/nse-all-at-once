@@ -1,14 +1,13 @@
 # NSE All At Once
 
-A Python package to download NSE (National Stock Exchange of India) historical data for multiple equity/futures symbols and indices.
+A Python package to download NSE (National Stock Exchange of India) historical data for multiple equity/futures symbols and indices, cache candles locally in SQLite, and calculate daily technical indicators.
 
 ## Installation
 
 Run in Command Prompt:
 
 ```bat
-pip uninstall nselocaldb -y
-pip install --upgrade --no-cache-dir git+https://github.com/ferozmd53/nse-all-at-once.git
+C:\Python313\python.exe -m pip install --upgrade --no-cache-dir git+https://github.com/ferozmd53/nse-all-at-once.git
 ```
 
 ## Download stock and index history
@@ -20,38 +19,95 @@ import asyncio
 import pandas as pd
 from nselocaldb import download_market_historical
 from nselocaldb import symbols
-STOCK=symbols.fo()["symbol"].tolist()[:5]
-print(STOCK)
-INDEX=symbols.indices()["symbol"].tolist()[:10]
-print(INDEX)
-# Stocks, indices, or both in the same list
-items = ["RELIANCE", "HDFCBANK", "NIFTY 50", "NIFTY BANK"]
+
+STOCK = symbols.fo()["symbol"].tolist()[:5]
+items = STOCK + ["NIFTY 50", "NIFTY BANK"]
 
 result = asyncio.run(
     download_market_historical(
         items=items,
-        start="20-06-2026",
+        start="01-01-2016",
         end="29-06-2026",
         verbose=False
     )
 )
 
 data = [df for df in result if df is not None and not df.empty]
-
 if data:
     final_df = pd.concat(data, ignore_index=True)
-    print(final_df.head(2))
+    print(final_df.head())
 else:
     print("No historical data returned.")
 ```
 
-You can also pass a single stock or index name:
+## Daily indicators: Nadaraya-Watson Envelope + Constant Mirror
+
+The package includes the two daily indicators ported from the supplied `NADARYA_D_HOUR_5MIN_v10.py` reference script:
+
+1. **Nadaraya-Watson Envelope (NWE)** — daily NWE center line, upper/lower bands, and BUY/SELL crossing flags.
+2. **Constant Mirror** — daily Constant Mirror value and the source script's `constant_mirror_sell` condition (daily open below Constant Mirror).
+
+The defaults match the supplied script:
+
+| Setting | Default |
+| --- | ---: |
+| NWE source | `open` |
+| NWE repaint | `True` |
+| NWE bandwidth | `3.0` |
+| NWE multiplier | `1.0` |
+| NWE window | `500` |
+| Constant Mirror length | `5` |
+| Constant Mirror multiplier | `1.4` |
+| Constant Mirror smooth length | `1` |
+| Constant Mirror threshold | `0.00` |
+
+### Example
+
+Apply the indicators after downloading daily candles. Indicator calculations run on the returned DataFrame and do not change or invalidate the SQLite cache.
 
 ```python
-items = ["NIFTY 50"]
+import asyncio
+import pandas as pd
+from nselocaldb import download_market_historical, add_daily_indicators
+
+result = asyncio.run(
+    download_market_historical(
+        items=["RELIANCE", "HDFCBANK"],
+        start="01-01-2016",
+        end="29-06-2026",
+        verbose=False
+    )
+)
+
+frames = [df for df in result if df is not None and not df.empty]
+if frames:
+    daily_df = pd.concat(frames, ignore_index=True)
+    daily_df = add_daily_indicators(daily_df)
+
+    columns = [
+        "symbol", "date", "open", "close",
+        "nwe", "nwe_upper", "nwe_lower",
+        "nwe_buy", "nwe_sell",
+        "constant_mirror", "constant_mirror_sell"
+    ]
+    print(daily_df[[c for c in columns if c in daily_df.columns]].tail(20))
 ```
 
-The returned DataFrames stay in the same order as the names supplied in `items`.
+### Output columns
+
+- `nwe`: NWE center line
+- `nwe_upper`, `nwe_lower`: NWE bands
+- `nwe_buy`, `nwe_sell`: Boolean NWE crossing signals
+- `constant_mirror`: Constant Mirror line
+- `constant_mirror_sell`: `SELL` when daily open is below Constant Mirror; otherwise blank
+
+For a non-repainting NWE calculation, set `repaint=False`:
+
+```python
+daily_df = add_daily_indicators(daily_df, repaint=False)
+```
+
+**Important:** The default `repaint=True` deliberately follows the supplied script's two-sided, last-500-bars calculation. Historical NWE values within that calculation window can change when new daily candles arrive. Use `repaint=False` when you need a one-sided, non-repainting calculation. The two indicators are calculated separately for each symbol when the input DataFrame contains a `symbol` column.
 
 ## SQLite cache (prevents repeated downloads)
 
@@ -61,15 +117,16 @@ SQLite caching is enabled by default for `download_market_historical()`.
 - Later runs read already-cached dates from SQLite and download only date ranges that are not cached.
 - The database is created in the Python program's current working directory and is reused between runs.
 - Keep the SQLite file if you want to keep your downloaded history. Deleting it clears the local cache.
+- Adding or changing indicator calculations does not require downloading the raw candles again.
 
 To choose another database file:
 
 ```python
 download_market_historical(
     items=items,
-    start="20-06-2026",
+    start="01-01-2016",
     end="29-06-2026",
-    cache_path=r"C:\\Users\\soiku\\Desktop\\nse_history_cache.sqlite3"
+    cache_path=r"C:\Users\soiku\Desktop\nse_history_cache.sqlite3"
 )
 ```
 
@@ -78,9 +135,8 @@ To deliberately bypass the cache and download fresh data:
 ```python
 download_market_historical(
     items=items,
-    start="20-06-2026",
+    start="01-01-2016",
     end="29-06-2026",
     use_cache=False
 )
 ```
-
