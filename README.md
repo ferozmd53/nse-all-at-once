@@ -20,7 +20,7 @@ import asyncio
 import pandas as pd
 from nselocaldb import download_market_historical
 symbols.fo()["symbol"].tolist()[:10]
-symbols.indices()["NIFTY 50"].tolist()[:10]
+symbols.indices()["symbol"].tolist()[:10]
 # Stocks, indices, or both in the same list
 items = ["RELIANCE", "HDFCBANK", "NIFTY 50", "NIFTY BANK"]
 
