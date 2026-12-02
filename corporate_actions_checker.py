@@ -1,4 +1,4 @@
-"""
+r"""
 NSE CORPORATE ACTION CHECKER
 ----------------------------
 Standalone helper script. It does NOT modify nselocaldb, historical.py,
@@ -121,21 +121,14 @@ def load_symbols(args):
 
 
 def create_session():
+    """
+    Create a browser-like session without requesting the NSE home page.
+
+    NSE may return HTTP 403 for the homepage while its JSON API still works.
+    Therefore do not treat a blocked homepage as an API failure.
+    """
     session = requests.Session()
     session.headers.update(HEADERS)
-
-    # NSE API calls generally need cookies from the main website first.
-    response = session.get(NSE_HOME, timeout=30)
-    response.raise_for_status()
-    time.sleep(0.6)
-
-    # Warm up the equity report section as well.
-    response = session.get(
-        NSE_HOME + "/report-detail/eq_security",
-        timeout=30,
-    )
-    response.raise_for_status()
-    time.sleep(0.4)
     return session
 
 
@@ -156,7 +149,13 @@ def extract_rows(payload):
 
 
 def fetch_year(session, year):
-    """Fetch one calendar year of equity corporate actions from NSE."""
+    """
+    Fetch one calendar year in 90-day windows.
+
+    The NSE corporate-actions endpoint can reject very large date windows.
+    Quarterly-sized requests are more reliable and are cached together
+    as one yearly JSON file after all windows have succeeded.
+    """
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     cache_file = CACHE_DIR / f"corporate_actions_{year}.json"
 
@@ -165,42 +164,68 @@ def fetch_year(session, year):
             cached = json.loads(cache_file.read_text(encoding="utf-8"))
             return extract_rows(cached), "CACHE"
         except Exception:
-            # A damaged cache file is fetched again.
             pass
 
-    params = {
-        "index": "equities",
-        "from_date": f"01-01-{year}",
-        "to_date": f"31-12-{year}",
-    }
+    from datetime import datetime, timedelta
 
-    last_error = None
-    for attempt in range(1, 4):
-        try:
-            response = session.get(
-                NSE_API,
-                params=params,
-                timeout=45,
+    year_start = date(year, 1, 1)
+    year_end = date(year, 12, 31)
+    today = date.today()
+    if year_start > today:
+        return [], "FUTURE"
+    if year_end > today:
+        year_end = today
+
+    all_rows = []
+    current = year_start
+
+    while current <= year_end:
+        window_end = min(current + timedelta(days=89), year_end)
+        params = {
+            "index": "equities",
+            "from_date": current.strftime("%d-%m-%Y"),
+            "to_date": window_end.strftime("%d-%m-%Y"),
+        }
+
+        last_error = None
+        for attempt in range(1, 4):
+            try:
+                response = session.get(NSE_API, params=params, timeout=45)
+                if response.status_code in (401, 403):
+                    raise RuntimeError(
+                        f"NSE API returned HTTP {response.status_code}. "
+                        "NSE may be temporarily blocking this connection."
+                    )
+                response.raise_for_status()
+                payload = response.json()
+
+                if isinstance(payload, dict) and payload.get("msg") == "no data found":
+                    rows = []
+                else:
+                    rows = extract_rows(payload)
+                    if not isinstance(payload, (list, dict)):
+                        raise ValueError("Unexpected NSE response format")
+
+                all_rows.extend(rows)
+                break
+
+            except Exception as exc:
+                last_error = exc
+                if attempt < 3:
+                    time.sleep(attempt * 2)
+        else:
+            raise RuntimeError(
+                f"{current:%d-%m-%Y} to {window_end:%d-%m-%Y}: {last_error}"
             )
-            response.raise_for_status()
-            payload = response.json()
 
-            rows = extract_rows(payload)
-            if not isinstance(payload, (list, dict)):
-                raise ValueError("NSE returned an unexpected response format")
+        current = window_end + timedelta(days=1)
+        time.sleep(0.35)
 
-            cache_file.write_text(
-                json.dumps(payload, ensure_ascii=False, indent=2),
-                encoding="utf-8",
-            )
-            return rows, "NSE"
-
-        except Exception as exc:
-            last_error = exc
-            if attempt < 3:
-                time.sleep(attempt * 2)
-
-    raise RuntimeError(f"{year}: {last_error}")
+    cache_file.write_text(
+        json.dumps(all_rows, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+    return all_rows, "NSE"
 
 
 def pick(row, *names):
