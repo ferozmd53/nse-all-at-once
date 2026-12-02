@@ -315,6 +315,13 @@ async def fetch_index_history(session, index_name, start, end):
             if col not in df.columns:
                 df[col] = pd.NA
         df = df[ordered]
+        # Use empty strings for fields that do not apply to index rows.
+        blank_columns = [
+            "ltp", "prev_close", "volume", "value", "deliverable",
+            "deliverable_percent", "vwap", "trades"
+        ]
+        for col in blank_columns:
+            df[col] = df[col].where(df[col].notna(), "")
         df = df.sort_values("date").drop_duplicates(subset=["date"], keep="last")
         df["date"] = df["date"].dt.strftime("%d-%b-%Y")
         return index_name, df.reset_index(drop=True)
