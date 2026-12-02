@@ -20,6 +20,7 @@ import asyncio
 import pandas as pd
 from nselocaldb import download_market_historical
 from nselocaldb import symbols
+from nselocaldb import add_daily_indicators
 
 STOCK = symbols.fo()["symbol"].tolist()[:5]
 items = STOCK + ["NIFTY 50", "NIFTY BANK"]
@@ -36,7 +37,8 @@ result = asyncio.run(
 data = [df for df in result if df is not None and not df.empty]
 if data:
     final_df = pd.concat(data, ignore_index=True)
-    print(final_df.head())
+    final_df = add_daily_indicators(final_df)
+    print(final_df.tail(5))
 else:
     print("No historical data returned.")
 ```
