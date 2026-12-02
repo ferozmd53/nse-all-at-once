@@ -21,7 +21,10 @@ import pandas as pd
 
 from nselocaldb import symbols
 from nselocaldb.historical import download_historical
-
+from nselocaldb.historical import (
+    download_historical,
+    download_index_historical
+)
 # Get the first 10 futures symbols
 syms = symbols.fo()["symbol"].tolist()[:10]
 
