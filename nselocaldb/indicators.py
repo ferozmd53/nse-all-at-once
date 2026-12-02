@@ -252,4 +252,14 @@ def add_daily_indicators(
         errors="ignore",
     )
 
+    # Use the requested short names in the returned DataFrame and CSV.
+    result = result.rename(columns={
+        "nwe_upper": "NADA_UPR",
+        "nwe_lower": "NADA_LWRr",
+        "nwe_buy": "NADA_buy",
+        "nwe_sell": "NADA_sell",
+        "constant_mirror": "mirror",
+        "constant_mirror_sell": "mirror_sell",
+    })
+
     return result
