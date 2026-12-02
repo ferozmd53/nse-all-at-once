@@ -230,11 +230,12 @@ after market close. This premarket function intentionally does not pretend
 to supply that live OHLCV.
 
 
-## Current-day quote OHLCV + pre-open values (separate DataFrame)
+## Current-day quote OHLCV (separate DataFrame)
 
-Use `download_live_ohlcv()` when you need today's NSE quote snapshot together
-with the separate pre-open auction values. Pass the stock symbols you want to
-request; this avoids sending thousands of quote requests by default.
+Use `download_live_ohlcv()` to get today's NSE stock and index quote snapshot.
+This function does not fetch or include pre-open auction data. Pass the stock
+symbols you want to request; this avoids sending thousands of quote requests
+by default.
 
 ```python
 import asyncio
@@ -257,24 +258,20 @@ Stock rows use the same core column names and order as the historical DataFrame:
 `symbol`, `series`, `date`, `open`, `high`, `low`, `close`, `volume`, `value`,
 `deliverable`, `deliverable_percent`, `vwap`, and `trades`. The `close` field
 contains the current last traded price for this intraday snapshot, not a final
-end-of-day close. Additional columns contain `record_type`, status/timestamps,
-and separate `preopen_*` fields. Raw JSON payloads are not included in the
-returned DataFrame. Index rows use `series="INDEX"`; index `volume` and other
-stock-only fields remain blank.
+end-of-day close. Additional columns contain `record_type`, status, and timestamps.
+Raw JSON payloads are not included in the returned DataFrame. Index rows use
+`series="INDEX"`; index `volume` and other stock-only fields remain blank.
 
 The function first tries NSE's bulk NIFTY 500 equity feed for requested stocks,
 then tries individual quote requests only for symbols missing from the bulk
 response. NSE may still reject quote requests with HTTP 403; rejected symbols
 are reported in the verbose output and are not fabricated.
 
-- `market_phase`: `PREOPEN`, `LIVE`, or `CLOSED`.
+- `market_phase`: `PREOPEN`, `LIVE`, or `CLOSED` (the phase label only; no
+  pre-open auction values are fetched).
 - `data_status` identifies the quote snapshot type.
 - `market_data_time` is the source timestamp when NSE supplies one;
   `retrieved_at` is the local fetch time.
-- `preopen_status` indicates whether the pre-open source timestamp is current
-  or stale. NSE may continue returning the morning pre-open snapshot later.
-- At pre-open, quote OHLCV fields may be blank or not yet represent a regular
-  session candle. Do not copy IEP into `open`.
 - During market hours, quote OHLCV fields are a current-day snapshot, not a
   finalized daily candle. After close, use `download_market_historical()`
   as the final historical source and compare on `symbol`, `series`, and
