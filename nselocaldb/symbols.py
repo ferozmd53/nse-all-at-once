@@ -26,11 +26,12 @@ class symbols:
             params=params,
             timeout=30
         )
+        response.raise_for_status()
 
         try:
             return response.json()
 
-        except:
+        except ValueError:
             return {}
 
     @staticmethod
@@ -51,19 +52,15 @@ class symbols:
 
         result = []
 
-        for item in data["data"]:
+        for item in data.get("data", []):
 
             try:
-
-                result.append(
-                    item["metadata"]["symbol"]
-                )
-
-            except:
+                result.append(item["metadata"]["symbol"])
+            except (KeyError, TypeError):
                 pass
 
         return pd.DataFrame({
-            "symbol": sorted(list(set(result)))
+            "symbol": sorted(set(result))
         })
 
     @staticmethod
@@ -84,19 +81,48 @@ class symbols:
 
         result = []
 
-        for item in data["data"]:
+        for item in data.get("data", []):
 
             try:
-
-                result.append(
-                    item["metadata"]["symbol"]
-                )
-
-            except:
+                result.append(item["metadata"]["symbol"])
+            except (KeyError, TypeError):
                 pass
 
         return pd.DataFrame({
-            "symbol": sorted(list(set(result)))
+            "symbol": sorted(set(result))
+        })
+
+    @staticmethod
+    def indices():
+
+        """Return all NSE index names from the official allIndices API."""
+
+        url = "https://www.nseindia.com/api/allIndices"
+        data = symbols._request(url)
+
+        if not data:
+            return pd.DataFrame(columns=["symbol"])
+
+        rows = data.get("data", []) if isinstance(data, dict) else []
+        result = []
+
+        for item in rows:
+            if not isinstance(item, dict):
+                continue
+
+            # NSE allIndices normally provides the index name in "index".
+            # Use indexSymbol if NSE supplies it in the response.
+            value = (
+                item.get("indexSymbol")
+                or item.get("index")
+                or item.get("indexName")
+            )
+
+            if value:
+                result.append(str(value).strip())
+
+        return pd.DataFrame({
+            "symbol": sorted(set(x for x in result if x))
         })
 
     @staticmethod
