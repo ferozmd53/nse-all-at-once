@@ -300,6 +300,132 @@ def write_csv(rows):
         writer.writerows(rows)
 
 
+
+def create_adjustment_outputs(report_rows):
+    """Create separate verified-action and factor CSV files automatically."""
+    import pandas as pd
+
+    output_dir = Path("corporate_actions_output")
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    def safe_text(value):
+        return "" if value is None else str(value).strip()
+
+    action_rows = []
+    for row in report_rows:
+        symbol = safe_text(row.get("symbol")).upper()
+        ex_date = pd.to_datetime(safe_text(row.get("ex_date")), dayfirst=True, errors="coerce")
+        if not symbol or pd.isna(ex_date):
+            continue
+        purpose = safe_text(row.get("purpose"))
+        action_type = safe_text(row.get("action_type")).upper()
+        components = []
+
+        if re.search(r"\bbonus\b", purpose, re.I):
+            match = re.search(r"\bbonus\s*[-:]?\s*(\d+)\s*[:/]\s*(\d+)\b", purpose, re.I)
+            if match and int(match.group(1)) > 0 and int(match.group(2)) > 0:
+                bonus, existing = int(match.group(1)), int(match.group(2))
+                components.append(("BONUS", f"{bonus}:{existing}", existing / (existing + bonus), "PARSED"))
+            else:
+                components.append(("BONUS", "", None, "BONUS_RATIO_NOT_FOUND"))
+
+        if (re.search(r"split|sub[ -]?division|subdivision|consolidat|reverse\s*split", purpose, re.I)
+                or action_type in {"STOCK_SPLIT", "CONSOLIDATION"}):
+            patterns = [
+                r"from\s*(?:rs\.?|re\.?|₹)?\s*(\d+(?:\.\d+)?)\s*(?:/-)?\s*(?:per\s*share\s*)?to\s*(?:rs\.?|re\.?|₹)?\s*(\d+(?:\.\d+)?)",
+                r"split\s*(?:of\s*)?(?:fv\s*)?(?:rs\.?|re\.?|₹)?\s*(\d+(?:\.\d+)?)\s*(?:/-)?\s*(?:per\s*share\s*)?to\s*(?:rs\.?|re\.?|₹)?\s*(\d+(?:\.\d+)?)",
+                r"(?:fv\s*)?(?:rs\.?|re\.?|₹)\s*(\d+(?:\.\d+)?)\s*(?:/-)?\s*(?:per\s*share\s*)?to\s*(?:rs\.?|re\.?|₹)\s*(\d+(?:\.\d+)?)",
+            ]
+            parsed = None
+            for pattern in patterns:
+                match = re.search(pattern, purpose, re.I)
+                if match:
+                    old_value, new_value = float(match.group(1)), float(match.group(2))
+                    if old_value > 0 and new_value > 0:
+                        parsed = (new_value / old_value, f"{old_value:g} to {new_value:g}", "PARSED")
+                    break
+            if parsed:
+                factor, ratio, status = parsed
+            else:
+                factor, ratio, status = None, "", "FACE_VALUE_RATIO_NOT_FOUND"
+            kind = "CONSOLIDATION" if action_type == "CONSOLIDATION" or (factor is not None and factor > 1) else "STOCK_SPLIT"
+            components.append((kind, ratio, factor, status))
+
+        if not components and action_type in {"BONUS", "STOCK_SPLIT", "CONSOLIDATION"}:
+            components.append((action_type, "", None, "PURPOSE_NOT_PARSED"))
+
+        for kind, ratio, factor, status in components:
+            action_rows.append({
+                "symbol": symbol,
+                "ex_date": ex_date.strftime("%Y-%m-%d"),
+                "company": safe_text(row.get("company")),
+                "component_type": kind,
+                "ratio": ratio,
+                "price_factor": factor,
+                "parse_status": status,
+                "purpose": purpose,
+                "source_action_type": action_type,
+            })
+
+    columns = ["symbol", "ex_date", "company", "component_type", "ratio",
+               "price_factor", "parse_status", "purpose", "source_action_type"]
+    actions = pd.DataFrame(action_rows, columns=columns)
+    if not actions.empty:
+        actions = actions.drop_duplicates(
+            subset=["symbol", "ex_date", "component_type", "ratio", "price_factor", "purpose"]
+        ).sort_values(["symbol", "ex_date", "component_type"]).reset_index(drop=True)
+
+    output_dir.joinpath("corporate_actions_verified.csv").write_text("", encoding="utf-8")
+    verified_path = output_dir / "corporate_actions_verified.csv"
+    factors_path = output_dir / "corporate_actions_factors.csv"
+    actions.to_csv(verified_path, index=False, encoding="utf-8-sig")
+
+    usable = actions[
+        actions["parse_status"].eq("PARSED") & actions["price_factor"].notna()
+    ].copy() if not actions.empty else pd.DataFrame(columns=columns)
+    factor_rows = []
+    if not usable.empty:
+        usable["price_factor"] = pd.to_numeric(usable["price_factor"], errors="coerce")
+        for (symbol, ex_date), group in usable.groupby(["symbol", "ex_date"], sort=True):
+            factor_rows.append({
+                "symbol": symbol,
+                "ex_date": ex_date,
+                "event_factor": float(group["price_factor"].prod()),
+                "components": "; ".join(
+                    f"{item.component_type} {item.ratio} (factor {float(item.price_factor):.10g})"
+                    for item in group.itertuples()
+                ),
+            })
+
+    factor_columns = ["symbol", "ex_date", "event_factor",
+                      "cumulative_factor_for_earlier_candles", "components"]
+    factors = pd.DataFrame(factor_rows)
+    if factors.empty:
+        factors = pd.DataFrame(columns=factor_columns)
+    else:
+        factors = factors.sort_values(["symbol", "ex_date"]).reset_index(drop=True)
+        factors["cumulative_factor_for_earlier_candles"] = 1.0
+        for _, indexes in factors.groupby("symbol").groups.items():
+            running = 1.0
+            for index in reversed(list(indexes)):
+                running *= float(factors.at[index, "event_factor"])
+                factors.at[index, "cumulative_factor_for_earlier_candles"] = running
+        factors = factors[factor_columns]
+    factors.to_csv(factors_path, index=False, encoding="utf-8-sig")
+
+    parsed_count = int(actions["parse_status"].eq("PARSED").sum()) if not actions.empty else 0
+    review_count = len(actions) - parsed_count
+    print("")
+    print("[AUTO] Verified action components:", len(actions))
+    print("[AUTO] Parsed bonus/split components:", parsed_count)
+    print("[AUTO] Manual review required:", review_count)
+    print("[AUTO] Combined adjustment events:", len(factors))
+    print("[CSV]", verified_path.resolve())
+    print("[CSV]", factors_path.resolve())
+    print("[SAFETY] Raw OHLC and SQLite candle cache are untouched.")
+    print("[SCOPE] Dividends, rights, mergers and demergers are not auto-adjusted.")
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Download and classify NSE equity corporate actions."
@@ -402,6 +528,12 @@ def main():
     )
     write_csv(output_rows)
 
+    try:
+        create_adjustment_outputs(output_rows)
+    except Exception as exc:
+        print(f"[WARNING] Automatic adjustment output failed: {type(exc).__name__}: {exc}")
+        print("[WARNING] The corporate_actions_report.csv was still saved.")
+
     if errors:
         ERROR_FILE.write_text("\n".join(errors) + "\n", encoding="utf-8")
     elif ERROR_FILE.exists():
@@ -430,8 +562,8 @@ def main():
         print("[STATUS] All requested years were fetched or read from cache.")
 
     print("")
-    print("NOTE: This is a discovery/report script only.")
-    print("It does NOT adjust prices or modify the NSE history SQLite database.")
+    print("NOTE: One run creates the report, verified actions and adjustment factors.")
+    print("It does NOT modify raw OHLC files or the NSE history SQLite database.")
     return 0
 
 
