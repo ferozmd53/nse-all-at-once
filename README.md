@@ -40,7 +40,7 @@ data = [df for df in result if df is not None and not df.empty]
 
 if data:
     final_df = pd.concat(data, ignore_index=True)
-    print(final_df)
+    print(final_df.head(2))
 else:
     print("No historical data returned.")
 ```
