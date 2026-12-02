@@ -237,8 +237,8 @@ def add_daily_indicators(
                 sorted_positions, result.columns.get_loc(column)
             ] = calculated[column].to_numpy()
 
-    result["nwe_buy"] = result["nwe_buy"].fillna(False).astype(bool)
-    result["nwe_sell"] = result["nwe_sell"].fillna(False).astype(bool)
+    result["nwe_buy"] = np.where(result["nwe_buy"].fillna(False).astype(bool), "BUY", "")
+    result["nwe_sell"] = np.where(result["nwe_sell"].fillna(False).astype(bool), "SELL", "")
     result["constant_mirror_sell"] = result["constant_mirror_sell"].fillna("")
 
     # Round calculated indicator values to 2 decimal places; keep raw OHLC data unchanged.
