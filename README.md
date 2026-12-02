@@ -170,13 +170,20 @@ print(premarket_df)
 The returned DataFrame contains both stock and index rows, identified by
 `record_type` (`STOCK` or `INDEX`). Useful columns include:
 
+- `value_type`: `PREOPEN_IEP` for stocks and `INDEX_CURRENT_VALUE` for indices.
 - `indicative_price`: stock IEP when NSE supplies it; for indices, the current
-  index value from NSE's allIndices feed.
+  index value from NSE's allIndices feed (not a stock IEP).
 - `previous_close`, `change`, `percent_change`
 - Stock quantities: `total_buy_quantity`, `total_sell_quantity`,
   `total_traded_quantity`
-- Index values: `open`, `high`, `low`
-- `date` and `retrieved_at` (India time) identify the snapshot.
+- `market_data_time`: source timestamp supplied by NSE for a stock row.
+- `retrieved_at`: when your Python program received the response.
+- `snapshot_status`: `PREOPEN_CURRENT`, `STALE_SOURCE_SNAPSHOT`,
+  `OUTSIDE_PREOPEN_WINDOW`, or `SOURCE_TIME_UNAVAILABLE`.
+
+A late-evening request can still return NSE's morning pre-open response.
+Therefore, never treat `retrieved_at` alone as the market-data timestamp.
+Use only rows marked `PREOPEN_CURRENT` as current pre-open stock data.
 
 To fetch selected symbols only:
 
@@ -199,3 +206,24 @@ indicative until the auction is finalized. The index feed's current value is
 not a guaranteed opening price; outside the pre-open window it may reflect
 live market values. Run this function during the pre-open session when you
 specifically need premarket information.
+
+### Important: premarket is not daily OHLCV
+
+The pre-open endpoint does **not** provide the final daily candle's
+`open`, `high`, `low`, `close`, and `volume`. The IEP and pre-open
+auction quantities are separate fields and must not be copied into historical
+OHLCV columns.
+
+To compare a downloaded historical DataFrame with another NSE DataFrame,
+use the normalized stock `symbol` plus the trading `date` as the key.
+Keep the equity `series` (for example, `EQ`) when reconciling stock rows.
+Normalize dates to the same format/timezone first, and compare numeric OHLCV
+values with a small floating-point tolerance. Do not join on row number or
+symbol alone.
+
+Today's completed daily OHLCV is only available after the session has
+finished and NSE publishes the completed historical candle. During market
+hours, a separate live quote/current-day OHLCV feed is needed; it should be
+stored in its own DataFrame and reconciled against the historical candle
+after market close. This premarket function intentionally does not pretend
+to supply that live OHLCV.
