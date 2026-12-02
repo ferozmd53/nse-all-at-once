@@ -8,7 +8,7 @@ Run in Command Prompt:
 
 ```bash
 # pip uninstall nselocaldb -y
-m pip install --upgrade --no-cache-dir git+https://github.com/ferozmd53/nse-all-at-once.git
+# pip install --upgrade --no-cache-dir git+https://github.com/ferozmd53/nse-all-at-once.git
 ```
 
 ## Download stock and index history
