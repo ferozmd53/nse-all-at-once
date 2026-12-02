@@ -244,36 +244,49 @@ async def fetch_index_history(session, index_name, start, end):
         data -> indexCloseOnlineRecords
     """
     url = "https://www.nseindia.com/api/historicalOR/indicesHistory"
-    # NSE expects the official index label used by its history endpoint.
-    api_index_name = {
-        "NIFTY FINANCIAL SERVICES": "NIFTY FIN SERVICE"
-    }.get(index_name.upper(), index_name)
-
-    params = {
-        "indexType": api_index_name,
-        "from": start,
-        "to": end
-    }
+    # NSE uses the shortened official label for this index. If that
+    # returns an empty response, retry once with the full display name.
+    api_index_names = [
+        {
+            "NIFTY FINANCIAL SERVICES": "NIFTY FIN SERVICE"
+        }.get(index_name.upper(), index_name)
+    ]
+    if index_name.upper() == "NIFTY FINANCIAL SERVICES":
+        api_index_names.append("NIFTY FINANCIAL SERVICES")
 
     try:
-        async with session.get(url, params=params) as response:
-            if response.status != 200:
-                if response.status == 401 or response.status == 403:
-                    print(f"[INDEX WARNING] {index_name}: NSE access denied ({response.status})")
-                return index_name, pd.DataFrame()
+        payload = None
+        records = []
 
-            payload = await response.json(content_type=None)
+        for api_index_name in api_index_names:
+            params = {
+                "indexType": api_index_name,
+                "from": start,
+                "to": end
+            }
+
+            async with session.get(url, params=params) as response:
+                if response.status != 200:
+                    if response.status == 401 or response.status == 403:
+                        print(f"[INDEX WARNING] {index_name}: NSE access denied ({response.status})")
+                    return index_name, pd.DataFrame()
+
+                candidate_payload = await response.json(content_type=None)
 
             # NSE normally wraps records in data.indexCloseOnlineRecords.
-            records = payload.get("data", []) if isinstance(payload, dict) else []
-            if isinstance(records, dict):
-                records = records.get("indexCloseOnlineRecords", [])
-            elif isinstance(records, list):
-                # Some NSE responses return the record list directly.
-                records = records
+            candidate_records = (
+                candidate_payload.get("data", [])
+                if isinstance(candidate_payload, dict) else []
+            )
+            if isinstance(candidate_records, dict):
+                candidate_records = candidate_records.get("indexCloseOnlineRecords", [])
+            if isinstance(candidate_records, list) and candidate_records:
+                payload = candidate_payload
+                records = candidate_records
+                break
 
-            if not records:
-                return index_name, pd.DataFrame()
+        if not records:
+            return index_name, pd.DataFrame()
 
             df = pd.DataFrame(records)
             df.columns = df.columns.astype(str).str.strip()
@@ -312,7 +325,22 @@ async def fetch_index_history(session, index_name, start, end):
             if "date" not in df.columns:
                 return index_name, pd.DataFrame()
 
-            df["date"] = pd.to_datetime(df["date"], errors="coerce", dayfirst=True)
+            # NSE index timestamps are normally DD-MMM-YYYY (e.g. 02-DEC-2026).
+            # Parse known formats explicitly to avoid Pandas' per-value inference warning.
+            date_values = df["date"].astype(str).str.strip()
+            parsed_dates = pd.to_datetime(
+                date_values, format="%d-%b-%Y", errors="coerce"
+            )
+            missing_dates = parsed_dates.isna()
+            for date_format in ("%d-%m-%Y", "%Y-%m-%d"):
+                if missing_dates.any():
+                    parsed_dates.loc[missing_dates] = pd.to_datetime(
+                        date_values.loc[missing_dates],
+                        format=date_format,
+                        errors="coerce"
+                    )
+                    missing_dates = parsed_dates.isna()
+            df["date"] = parsed_dates
             df = df.dropna(subset=["date"])
 
             numeric_cols = [
@@ -399,6 +427,8 @@ async def download_index_historical(
     ) as session:
         # Warm up NSE session cookies before calling its API.
         await session.get("https://www.nseindia.com")
+        await asyncio.sleep(0.3)
+        await session.get("https://www.nseindia.com/report-detail/eq_security")
         await asyncio.sleep(0.3)
 
         tasks = []
