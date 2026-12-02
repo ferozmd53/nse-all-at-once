@@ -6,9 +6,9 @@ A Python package to download NSE (National Stock Exchange of India) historical d
 
 Run in Command Prompt:
 
-```bash
-pip uninstall nselocaldb -y
-pip install --upgrade --no-cache-dir git+https://github.com/ferozmd53/nse-all-at-once.git
+```bat
+C:\Python313\python.exe -m pip uninstall nselocaldb -y
+C:\Python313\python.exe -m pip install --upgrade --no-cache-dir git+https://github.com/ferozmd53/nse-all-at-once.git
 ```
 
 ## Download stock and index history
