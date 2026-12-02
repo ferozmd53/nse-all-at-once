@@ -21,6 +21,7 @@ import pandas as pd
 from nselocaldb import download_market_historical
 from nselocaldb import symbols
 from nselocaldb import add_daily_indicators
+from nselocaldb import download_live_ohlcv
 
 STOCK = symbols.fo()["symbol"].tolist()[:5]
 INDEX=symbols.indices()["symbol"].tolist()[:10]
