@@ -19,6 +19,7 @@ Use one function for stocks, indices, or a mixed list. The package automatically
 import asyncio
 import pandas as pd
 from nselocaldb import download_market_historical
+from nselocaldb import symbols
 symbols.indices()["symbol"].tolist()[:10]
 # Stocks, indices, or both in the same list
 items = ["RELIANCE", "HDFCBANK", "NIFTY 50", "NIFTY BANK"]
