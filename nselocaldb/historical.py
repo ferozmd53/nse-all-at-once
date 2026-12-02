@@ -302,12 +302,19 @@ async def fetch_index_history(session, index_name, start, end):
                     errors="coerce"
                 )
 
-        df["index_name"] = index_name
+        # Use the same output columns as stock history so mixed stock/index
+        # results concatenate cleanly without a separate index_name column.
+        df["symbol"] = index_name
+        df["series"] = "INDEX"
         ordered = [
-            "index_name", "date", "open", "high", "low", "close",
-            "volume", "turnover", "pe", "pb", "div_yield"
+            "symbol", "series", "date", "open", "high", "low", "close",
+            "ltp", "prev_close", "volume", "value", "deliverable",
+            "deliverable_percent", "vwap", "trades"
         ]
-        df = df[[col for col in ordered if col in df.columns]]
+        for col in ordered:
+            if col not in df.columns:
+                df[col] = pd.NA
+        df = df[ordered]
         df = df.sort_values("date").drop_duplicates(subset=["date"], keep="last")
         df["date"] = df["date"].dt.strftime("%d-%b-%Y")
         return index_name, df.reset_index(drop=True)
@@ -423,7 +430,7 @@ async def download_index_historical(
             merged = merged.reset_index(drop=True)
         else:
             merged = pd.DataFrame(
-                columns=["index_name", "date", "open", "high", "low", "close"]
+                columns=["symbol", "series", "date", "open", "high", "low", "close", "ltp", "prev_close", "volume", "value", "deliverable", "deliverable_percent", "vwap", "trades"]
             )
 
         output.append(merged)
