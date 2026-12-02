@@ -244,8 +244,13 @@ async def fetch_index_history(session, index_name, start, end):
         data -> indexCloseOnlineRecords
     """
     url = "https://www.nseindia.com/api/historicalOR/indicesHistory"
+    # NSE expects the official index label used by its history endpoint.
+    api_index_name = {
+        "NIFTY FINANCIAL SERVICES": "NIFTY FIN SERVICE"
+    }.get(index_name.upper(), index_name)
+
     params = {
-        "indexType": index_name,
+        "indexType": api_index_name,
         "from": start,
         "to": end
     }
@@ -275,6 +280,8 @@ async def fetch_index_history(session, index_name, start, end):
 
             # NSE's index history API uses these EOD field names.
             column_mapping = {
+                "EOD_TIMESTAMP": "date",
+                "EOD_INDEX_NAME": "index_name",
                 "EOD_DATE_INDEX": "date",
                 "EOD_OPEN_INDEX_VAL": "open",
                 "EOD_HIGH_INDEX_VAL": "high",
@@ -319,8 +326,8 @@ async def fetch_index_history(session, index_name, start, end):
                         errors="coerce"
                     )
 
-            if "index_name" not in df.columns:
-                df["index_name"] = index_name
+            # Keep the caller's requested name in the returned DataFrame.
+            df["index_name"] = index_name
 
             ordered = [
                 "index_name", "date", "open", "high", "low", "close",
