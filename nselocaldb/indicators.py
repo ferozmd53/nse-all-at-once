@@ -240,4 +240,10 @@ def add_daily_indicators(
     result["nwe_buy"] = result["nwe_buy"].fillna(False).astype(bool)
     result["nwe_sell"] = result["nwe_sell"].fillna(False).astype(bool)
     result["constant_mirror_sell"] = result["constant_mirror_sell"].fillna("")
+
+    # Round calculated indicator values to 2 decimal places; keep raw OHLC data unchanged.
+    result[["nwe", "nwe_upper", "nwe_lower", "constant_mirror"]] = result[
+        ["nwe", "nwe_upper", "nwe_lower", "constant_mirror"]
+    ].round(2)
+
     return result
