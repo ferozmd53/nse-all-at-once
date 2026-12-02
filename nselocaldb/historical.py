@@ -15,7 +15,6 @@ HEADERS = {
     "accept": "application/json,text/plain,*/*"
 }
 
-
 async def fetch_symbol_csv(session, symbol, start, end):
     """Fetch historical data for a single symbol using CSV endpoint"""
     url = "https://www.nseindia.com/api/historicalOR/generateSecurityWiseHistoricalData"
@@ -114,7 +113,6 @@ async def fetch_symbol_csv(session, symbol, start, end):
     except Exception:
         return symbol, pd.DataFrame()
 
-
 async def download_historical(symbols, start, end, extra_days=10, max_concurrent=50, verbose=False):
     """
     Download historical data for multiple symbols using CSV endpoint (FAST)
@@ -142,10 +140,6 @@ async def download_historical(symbols, start, end, extra_days=10, max_concurrent
     user_end = datetime.strptime(end, '%d-%m-%Y')
     expanded_start = user_start - timedelta(days=extra_days)
     
-    if verbose:
-        print(f"📅 {start} to {end} ({extra_days} days extra)")
-        print(f"🚀 Using CSV endpoint with {max_concurrent} concurrent connections")
-    
     # Use 5-year chunks
     chunk_size_days = 1825  # 5 years
     chunks = []
@@ -162,10 +156,6 @@ async def download_historical(symbols, start, end, extra_days=10, max_concurrent
             'end': current_end.strftime('%d-%m-%Y')
         })
         current_end = chunk_start - timedelta(days=1)
-    
-    if verbose:
-        print(f"📊 Created {len(chunks)} chunks of {chunk_size_days} days each")
-        print(f"📊 Total tasks: {len(symbols) * len(chunks)}")
     
     connector = aiohttp.TCPConnector(limit=max_concurrent)
     timeout = aiohttp.ClientTimeout(total=120)
@@ -216,18 +206,9 @@ async def download_historical(symbols, start, end, extra_days=10, max_concurrent
             
             result_dfs.append(df_final)
             
-            if verbose:
-                if not df_final.empty:
-                    print(f"  ✅ {symbol}: {len(df_final)} rows")
-                else:
-                    print(f"  ⚠️ {symbol}: No data")
         else:
             result_dfs.append(pd.DataFrame())
-            if verbose:
-                print(f"  ⚠️ {symbol}: No data")
-    
     return result_dfs
-
 
 # ---------------------------------------------------------------------------
 # NSE HISTORICAL INDEX DATA
@@ -254,7 +235,6 @@ async def fetch_index_history(session, index_name, start, end):
             async with session.get(url, params=params) as response:
                 if response.status != 200:
                     if response.status in (401, 403):
-                        print(f"[INDEX WARNING] {index_name}: NSE access denied ({response.status})")
                     continue
                 payload = await response.json(content_type=None)
 
@@ -295,7 +275,6 @@ async def fetch_index_history(session, index_name, start, end):
         df = df.rename(columns=column_mapping)
 
         if "date" not in df.columns:
-            print(f"[INDEX WARNING] {index_name}: NSE response has no date column. Fields: {list(df.columns)}")
             return index_name, pd.DataFrame()
 
         date_values = df["date"].astype(str).str.strip()
@@ -335,9 +314,7 @@ async def fetch_index_history(session, index_name, start, end):
         return index_name, df.reset_index(drop=True)
 
     except Exception as exc:
-        print(f"[INDEX WARNING] {index_name}: {exc}")
         return index_name, pd.DataFrame()
-
 
 async def download_index_historical(
     indices,
@@ -413,19 +390,16 @@ async def download_index_historical(
 
         for result in results:
             if isinstance(result, BaseException):
-                print(f"[INDEX WARNING] Download task failed: {result}")
                 continue
 
             # Every successful task should return (index_name, DataFrame).
             # Ignore malformed/None results safely.
             if not isinstance(result, (tuple, list)) or len(result) != 2:
-                print(f"[INDEX WARNING] Ignoring invalid download result: {result!r}")
                 continue
 
             index_name, df = result
 
             if index_name not in index_data:
-                print(f"[INDEX WARNING] Unexpected index result: {index_name!r}")
                 continue
 
             if isinstance(df, pd.DataFrame) and not df.empty:
@@ -454,9 +428,6 @@ async def download_index_historical(
             )
 
         output.append(merged)
-        if verbose:
-            print(f"[INDEX] {index_name}: {len(merged)} rows")
-
     return output
 
 # ---------------------------------------------------------------------------
@@ -511,8 +482,6 @@ async def download_market_historical(
     results_by_name = {}
 
     if stock_items:
-        if verbose:
-            print(f"\n[AUTO] {len(stock_items)} stock symbol(s) detected")
         stock_results = await download_historical(
             symbols=stock_items,
             start=start,
@@ -524,8 +493,6 @@ async def download_market_historical(
         results_by_name.update(zip(stock_items, stock_results))
 
     if index_items:
-        if verbose:
-            print(f"\n[AUTO] {len(index_items)} index name(s) detected")
         index_results = await download_index_historical(
             indices=index_items,
             start=start,
