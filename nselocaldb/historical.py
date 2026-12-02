@@ -512,7 +512,7 @@ async def download_market_historical(
 
     if stock_items:
         if verbose:
-            print(f"\\n[AUTO] {len(stock_items)} stock symbol(s) detected")
+            print(f"\n[AUTO] {len(stock_items)} stock symbol(s) detected")
         stock_results = await download_historical(
             symbols=stock_items,
             start=start,
@@ -525,7 +525,7 @@ async def download_market_historical(
 
     if index_items:
         if verbose:
-            print(f"\\n[AUTO] {len(index_items)} index name(s) detected")
+            print(f"\n[AUTO] {len(index_items)} index name(s) detected")
         index_results = await download_index_historical(
             indices=index_items,
             start=start,
