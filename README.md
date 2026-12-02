@@ -7,7 +7,8 @@ A Python package to download NSE (National Stock Exchange of India) historical d
 Run in Command Prompt:
 
 ```bash
-C:\Python313\python.exe -m pip install --upgrade --no-cache-dir git+https://github.com/ferozmd53/nse-all-at-once.git
+# pip uninstall nselocaldb -y
+m pip install --upgrade --no-cache-dir git+https://github.com/ferozmd53/nse-all-at-once.git
 ```
 
 ## Download stock and index history
@@ -18,7 +19,8 @@ Use one function for stocks, indices, or a mixed list. The package automatically
 import asyncio
 import pandas as pd
 from nselocaldb import download_market_historical
-
+symbols.fo()["symbol"].tolist()[:10]
+symbols.indices()["NIFTY 50"].tolist()[:10]
 # Stocks, indices, or both in the same list
 items = ["RELIANCE", "HDFCBANK", "NIFTY 50", "NIFTY BANK"]
 
