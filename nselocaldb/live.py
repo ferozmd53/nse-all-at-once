@@ -1,4 +1,4 @@
-"""Clean NSE current-day quote + pre-open DataFrame.
+"""Clean NSE current-day quote DataFrame.
 
 Output OHLCV column names/order follow download_market_historical().
 Snapshots are stored separately and never alter historical candles/coverage.
@@ -15,10 +15,7 @@ import aiohttp
 import pandas as pd
 
 from .historical import HEADERS
-from .premarket import (
-    NSE_PREOPEN_URL, NSE_INDICES_URL, _number, _first, _parse_nse_time,
-    _snapshot_status,
-)
+from .premarket import NSE_INDICES_URL, _number, _first, _parse_nse_time
 
 IST = ZoneInfo("Asia/Kolkata")
 NSE_HOME = "https://www.nseindia.com"
@@ -50,35 +47,7 @@ def _nse_headers():
     return headers
 
 
-def _preopen_map(payload):
-    result = {}
-    records = payload.get("data", []) if isinstance(payload, dict) else []
-    for item in records:
-        if not isinstance(item, dict):
-            continue
-        metadata = item.get("metadata") or {}
-        detail = item.get("detail") or {}
-        pre = detail.get("preOpenMarket") or {}
-        symbol = _first(metadata, "symbol")
-        if not symbol:
-            continue
-        source_time = _parse_nse_time(_first(pre, "lastUpdateTime", "last_updated_time"))
-        result[str(symbol).strip().upper()] = {
-            "preopen_iep": _number(_first(pre, "IEP", "iep")),
-            "preopen_final_price": _number(_first(pre, "finalPrice", "final_price")),
-            "preopen_previous_close": _number(_first(metadata, "previousClose", "prevClose")),
-            "preopen_buy_quantity": _number(_first(pre, "totalBuyQuantity", "totalBuyQty")),
-            "preopen_sell_quantity": _number(_first(pre, "totalSellQuantity", "totalSellQty")),
-            "preopen_traded_quantity": _number(_first(pre, "totalTradedVolume", "totalTradedQuantity")),
-            "preopen_market_data_time": (
-                source_time.strftime("%Y-%m-%d %H:%M:%S") if source_time else None
-            ),
-            "_source_time": source_time,
-        }
-    return result
-
-
-def _clean_stock_row(symbol, item, preopen, now, retrieved_at):
+def _clean_stock_row(symbol, item, now, retrieved_at):
     # equity-stockIndices and quote-equity use slightly different field names.
     price = item.get("priceInfo") or {}
     day = price.get("intraDayHighLow") or {}
@@ -106,7 +75,6 @@ def _clean_stock_row(symbol, item, preopen, now, retrieved_at):
     source_time = _parse_nse_time(
         _first(metadata, "lastUpdateTime", "lastUpdate")
     )
-    pre_time = preopen.get("_source_time")
     row = {
         "symbol": symbol,
         "series": series,
@@ -132,14 +100,6 @@ def _clean_stock_row(symbol, item, preopen, now, retrieved_at):
         "market_phase": phase,
         "retrieved_at": retrieved_at,
         "market_data_time": source_time.strftime("%Y-%m-%d %H:%M:%S") if source_time else None,
-        "preopen_iep": preopen.get("preopen_iep"),
-        "preopen_final_price": preopen.get("preopen_final_price"),
-        "preopen_previous_close": preopen.get("preopen_previous_close"),
-        "preopen_buy_quantity": preopen.get("preopen_buy_quantity"),
-        "preopen_sell_quantity": preopen.get("preopen_sell_quantity"),
-        "preopen_traded_quantity": preopen.get("preopen_traded_quantity"),
-        "preopen_market_data_time": preopen.get("preopen_market_data_time"),
-        "preopen_status": _snapshot_status(now, pre_time),
     }
     return row
 
@@ -175,14 +135,6 @@ def _index_rows(payload, now, retrieved_at, selected):
             "market_phase": _market_phase(now),
             "retrieved_at": retrieved_at,
             "market_data_time": None,
-            "preopen_iep": None,
-            "preopen_final_price": None,
-            "preopen_previous_close": _number(_first(item, "previousClose", "prevClose")),
-            "preopen_buy_quantity": None,
-            "preopen_sell_quantity": None,
-            "preopen_traded_quantity": None,
-            "preopen_market_data_time": None,
-            "preopen_status": "NOT_APPLICABLE",
         })
     return rows
 
@@ -228,8 +180,7 @@ async def download_live_ohlcv(
 
     Stock quote data is first obtained from NSE's bulk NIFTY 500 equity feed
     (one request). Individual quote-equity requests are attempted only for
-    requested symbols missing from that bulk response. Pre-open values are
-    kept in separate preopen_* columns.
+    requested symbols missing from that bulk response. No pre-open data is fetched.
     """
     if isinstance(stock_symbols, str):
         stock_symbols = [stock_symbols]
@@ -261,15 +212,6 @@ async def download_live_ohlcv(
                 response.raise_for_status()
         except Exception:
             pass
-
-        preopen = {}
-        try:
-            async with session.get(NSE_PREOPEN_URL, params={"key": "ALL"}) as response:
-                response.raise_for_status()
-                preopen = _preopen_map(await response.json(content_type=None))
-        except Exception as exc:
-            if verbose:
-                print(f"Pre-open feed unavailable: {exc}")
 
         selected = set(stock_symbols)
         quote_map = {}
@@ -315,8 +257,7 @@ async def download_live_ohlcv(
             for symbol in stock_symbols:
                 if symbol in quote_map:
                     rows.append(_clean_stock_row(
-                        symbol, quote_map[symbol], preopen.get(symbol, {}),
-                        now, retrieved_at
+                        symbol, quote_map[symbol], now, retrieved_at
                     ))
 
         if include_indices:
@@ -339,19 +280,10 @@ async def download_live_ohlcv(
         "symbol", "series", "date", "open", "high", "low", "close",
         "volume", "value", "deliverable", "deliverable_percent", "vwap",
         "trades", "record_type", "data_status", "market_phase",
-        "retrieved_at", "market_data_time", "preopen_iep",
-        "preopen_final_price", "preopen_previous_close",
-        "preopen_buy_quantity", "preopen_sell_quantity",
-        "preopen_traded_quantity", "preopen_market_data_time",
-        "preopen_status",
     ]
     result = pd.DataFrame(rows, columns=columns)
     numeric = [
         "open", "high", "low", "close", "volume", "value", "deliverable",
-        "deliverable_percent", "vwap", "trades", "preopen_iep",
-        "preopen_final_price", "preopen_previous_close",
-        "preopen_buy_quantity", "preopen_sell_quantity",
-        "preopen_traded_quantity",
     ]
     for column in numeric:
         result[column] = pd.to_numeric(result[column], errors="coerce")
