@@ -253,11 +253,19 @@ live_df = asyncio.run(
 print(live_df)
 ```
 
-Stock rows include current quote `open`, `high`, `low`, `last_price`,
-`volume`, and the distinct `preopen_iep`, `preopen_final_price`,
-`preopen_previous_close`, and auction quantity fields. The function also
-returns index snapshots; index `volume` is blank because the NSE allIndices
-feed does not provide stock traded volume.
+Stock rows use the same core column names and order as the historical DataFrame:
+`symbol`, `series`, `date`, `open`, `high`, `low`, `close`, `volume`, `value`,
+`deliverable`, `deliverable_percent`, `vwap`, and `trades`. The `close` field
+contains the current last traded price for this intraday snapshot, not a final
+end-of-day close. Additional columns contain `record_type`, status/timestamps,
+and separate `preopen_*` fields. Raw JSON payloads are not included in the
+returned DataFrame. Index rows use `series="INDEX"`; index `volume` and other
+stock-only fields remain blank.
+
+The function first tries NSE's bulk NIFTY 500 equity feed for requested stocks,
+then tries individual quote requests only for symbols missing from the bulk
+response. NSE may still reject quote requests with HTTP 403; rejected symbols
+are reported in the verbose output and are not fabricated.
 
 - `market_phase`: `PREOPEN`, `LIVE`, or `CLOSED`.
 - `data_status` identifies the quote snapshot type.
