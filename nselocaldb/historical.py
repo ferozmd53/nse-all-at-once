@@ -760,9 +760,9 @@ async def download_market_historical(
         old_coverage = connection.execute(
             """
             SELECT start_date, end_date FROM coverage
-            WHERE item = '360ONE' AND start_date < ?
+            WHERE item = '360ONE' AND start_date < ? AND end_date >= ?
             """,
-            (boundary,)
+            (boundary, boundary)
         ).fetchall()
         for covered_start, covered_end in old_coverage:
             connection.execute(
