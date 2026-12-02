@@ -25,7 +25,7 @@ async def fetch_symbol_csv(session, symbol, start, end):
         "to": end,
         "symbol": symbol,
         "type": "priceVolumeDeliverable",
-        "series": "EQ",
+        "series": "ALL",
         "csv": "true"
     }
 
