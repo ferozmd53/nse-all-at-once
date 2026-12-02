@@ -3,11 +3,13 @@ from .historical import (
     download_index_historical,
     download_market_historical,
 )
+from .indicators import add_daily_indicators
 from .symbols import symbols
 
 __all__ = [
     "download_historical",
     "download_index_historical",
     "download_market_historical",
+    "add_daily_indicators",
     "symbols",
 ]
