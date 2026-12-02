@@ -52,3 +52,35 @@ items = ["NIFTY 50"]
 ```
 
 The returned DataFrames stay in the same order as the names supplied in `items`.
+
+## SQLite cache (prevents repeated downloads)
+
+SQLite caching is enabled by default for `download_market_historical()`.
+
+- The first run downloads the requested stock/index date ranges and saves the candles in `nse_history_cache.sqlite3`.
+- Later runs read already-cached dates from SQLite and download only date ranges that are not cached.
+- The database is created in the Python program's current working directory and is reused between runs.
+- Keep the SQLite file if you want to keep your downloaded history. Deleting it clears the local cache.
+
+To choose another database file:
+
+```python
+download_market_historical(
+    items=items,
+    start="20-06-2026",
+    end="29-06-2026",
+    cache_path=r"C:\\Users\\soiku\\Desktop\\nse_history_cache.sqlite3"
+)
+```
+
+To deliberately bypass the cache and download fresh data:
+
+```python
+download_market_historical(
+    items=items,
+    start="20-06-2026",
+    end="29-06-2026",
+    use_cache=False
+)
+```
+
