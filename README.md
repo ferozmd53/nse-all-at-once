@@ -23,6 +23,7 @@ from nselocaldb import symbols
 from nselocaldb import add_daily_indicators
 
 STOCK = symbols.fo()["symbol"].tolist()[:5]
+INDEX=symbols.indices()["symbol"].tolist()[:10]
 items = STOCK + ["NIFTY 50", "NIFTY BANK"]
 
 result = asyncio.run(
