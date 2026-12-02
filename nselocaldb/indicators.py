@@ -246,4 +246,10 @@ def add_daily_indicators(
         ["nwe", "nwe_upper", "nwe_lower", "constant_mirror"]
     ].round(2)
 
+    # Remove columns not required in the final indicator DataFrame/CSV.
+    result = result.drop(
+        columns=["ltp", "prev_close", "deliverable_percent", "vwap", "trades", "nwe"],
+        errors="ignore",
+    )
+
     return result
