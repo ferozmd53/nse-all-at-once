@@ -496,6 +496,71 @@ async def _download_market_historical_uncached(
 
     results_by_name = {}
 
+    # 360ONE was previously traded as IIFLWAM. NSE changed the symbol
+    # effective 23-Jan-2023, so fetch the old ticker up to 20-Jan-2023
+    # and the current ticker from 23-Jan-2023. Return both under 360ONE.
+    if "360ONE" in stock_items:
+        effective_start = (
+            datetime.strptime(start, "%d-%m-%Y")
+            if start else datetime.now() - timedelta(days=5000)
+        )
+        effective_end = (
+            datetime.strptime(end, "%d-%m-%Y")
+            if end else datetime.now() - timedelta(days=1)
+        )
+        symbol_change_date = datetime.strptime("23-01-2023", "%d-%m-%Y")
+        old_symbol_last_date = datetime.strptime("20-01-2023", "%d-%m-%Y")
+        history_parts = []
+
+        if effective_start <= old_symbol_last_date:
+            old_end = min(effective_end, old_symbol_last_date)
+            old_result = await download_historical(
+                symbols=["IIFLWAM"],
+                start=effective_start.strftime("%d-%m-%Y"),
+                end=old_end.strftime("%d-%m-%Y"),
+                extra_days=extra_days,
+                max_concurrent=max_concurrent,
+                verbose=verbose
+            )
+            if old_result and not old_result[0].empty:
+                old_df = old_result[0].copy()
+                old_df["symbol"] = "360ONE"
+                old_df["series"] = "EQ"
+                history_parts.append(old_df)
+
+        if effective_end >= symbol_change_date:
+            new_start = max(effective_start, symbol_change_date)
+            new_result = await download_historical(
+                symbols=["360ONE"],
+                start=new_start.strftime("%d-%m-%Y"),
+                end=effective_end.strftime("%d-%m-%Y"),
+                extra_days=extra_days,
+                max_concurrent=max_concurrent,
+                verbose=verbose
+            )
+            if new_result and not new_result[0].empty:
+                new_df = new_result[0].copy()
+                new_df["symbol"] = "360ONE"
+                new_df["series"] = "EQ"
+                history_parts.append(new_df)
+
+        if history_parts:
+            combined_360one = pd.concat(history_parts, ignore_index=True)
+            combined_360one["_date_sort"] = pd.to_datetime(
+                combined_360one["date"], format="%d-%b-%Y", errors="coerce"
+            )
+            combined_360one = combined_360one.dropna(subset=["_date_sort"])
+            combined_360one = combined_360one.drop_duplicates(
+                subset=["_date_sort"], keep="last"
+            )
+            combined_360one = combined_360one.sort_values("_date_sort")
+            combined_360one = combined_360one.drop(columns=["_date_sort"])
+            results_by_name["360ONE"] = combined_360one.reset_index(drop=True)
+        else:
+            results_by_name["360ONE"] = pd.DataFrame()
+
+        stock_items.remove("360ONE")
+
     if stock_items:
         stock_results = await download_historical(
             symbols=stock_items,
@@ -688,6 +753,35 @@ async def download_market_historical(
 
     connection = _cache_connect(cache_path)
     try:
+        # Older cache versions may have marked the entire requested 360ONE
+        # range as covered even though NSE only returned rows from Jan-2023.
+        # Keep the post-symbol-change coverage, but re-fetch the IIFLWAM era.
+        boundary = "2023-01-23"
+        old_coverage = connection.execute(
+            """
+            SELECT start_date, end_date FROM coverage
+            WHERE item = '360ONE' AND start_date < ?
+            """,
+            (boundary,)
+        ).fetchall()
+        for covered_start, covered_end in old_coverage:
+            connection.execute(
+                """
+                DELETE FROM coverage
+                WHERE item = '360ONE' AND start_date = ? AND end_date = ?
+                """,
+                (covered_start, covered_end)
+            )
+            if covered_end >= boundary:
+                connection.execute(
+                    """
+                    INSERT OR IGNORE INTO coverage (item, start_date, end_date)
+                    VALUES ('360ONE', ?, ?)
+                    """,
+                    (boundary, covered_end)
+                )
+        connection.commit()
+
         output = []
 
         for item in items:
