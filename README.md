@@ -19,7 +19,6 @@ Use one function for stocks, indices, or a mixed list. The package automatically
 import asyncio
 import pandas as pd
 from nselocaldb import download_market_historical
-symbols.fo()["symbol"].tolist()[:10]
 symbols.indices()["symbol"].tolist()[:10]
 # Stocks, indices, or both in the same list
 items = ["RELIANCE", "HDFCBANK", "NIFTY 50", "NIFTY BANK"]
@@ -29,7 +28,7 @@ result = asyncio.run(
         items=items,
         start="20-06-2026",
         end="29-06-2026",
-        verbose=True
+        verbose=False
     )
 )
 
