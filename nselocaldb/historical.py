@@ -408,10 +408,27 @@ async def download_index_historical(
                 )
                 task_names.append(index_name)
 
-        results = await asyncio.gather(*tasks)
+        # Keep one failed request from crashing the complete download.
+        results = await asyncio.gather(*tasks, return_exceptions=True)
 
-        for index_name, df in results:
-            if not df.empty:
+        for result in results:
+            if isinstance(result, BaseException):
+                print(f"[INDEX WARNING] Download task failed: {result}")
+                continue
+
+            # Every successful task should return (index_name, DataFrame).
+            # Ignore malformed/None results safely.
+            if not isinstance(result, (tuple, list)) or len(result) != 2:
+                print(f"[INDEX WARNING] Ignoring invalid download result: {result!r}")
+                continue
+
+            index_name, df = result
+
+            if index_name not in index_data:
+                print(f"[INDEX WARNING] Unexpected index result: {index_name!r}")
+                continue
+
+            if isinstance(df, pd.DataFrame) and not df.empty:
                 index_data[index_name].append(df)
 
     output = []
