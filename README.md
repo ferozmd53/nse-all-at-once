@@ -227,3 +227,50 @@ hours, a separate live quote/current-day OHLCV feed is needed; it should be
 stored in its own DataFrame and reconciled against the historical candle
 after market close. This premarket function intentionally does not pretend
 to supply that live OHLCV.
+
+
+## Current-day quote OHLCV + pre-open values (separate DataFrame)
+
+Use `download_live_ohlcv()` when you need today's NSE quote snapshot together
+with the separate pre-open auction values. Pass the stock symbols you want to
+request; this avoids sending thousands of quote requests by default.
+
+```python
+import asyncio
+from nselocaldb import download_live_ohlcv
+
+live_df = asyncio.run(
+    download_live_ohlcv(
+        stock_symbols=["RELIANCE", "TCS", "HDFCBANK"],
+        index_names=["NIFTY 50", "NIFTY BANK"],
+        include_indices=True,
+        max_concurrent=8,
+        verbose=True
+    )
+)
+
+print(live_df)
+```
+
+Stock rows include current quote `open`, `high`, `low`, `last_price`,
+`volume`, and the distinct `preopen_iep`, `preopen_final_price`,
+`preopen_previous_close`, and auction quantity fields. The function also
+returns index snapshots; index `volume` is blank because the NSE allIndices
+feed does not provide stock traded volume.
+
+- `market_phase`: `PREOPEN`, `LIVE`, or `CLOSED`.
+- `data_status` identifies the quote snapshot type.
+- `market_data_time` is the source timestamp when NSE supplies one;
+  `retrieved_at` is the local fetch time.
+- `preopen_status` indicates whether the pre-open source timestamp is current
+  or stale. NSE may continue returning the morning pre-open snapshot later.
+- At pre-open, quote OHLCV fields may be blank or not yet represent a regular
+  session candle. Do not copy IEP into `open`.
+- During market hours, quote OHLCV fields are a current-day snapshot, not a
+  finalized daily candle. After close, use `download_market_historical()`
+  as the final historical source and compare on `symbol`, `series`, and
+  `date`.
+
+Snapshots are appended to the separate SQLite table
+`live_ohlcv_snapshots`. Historical `candles` and `coverage` tables are
+not read, modified, or invalidated by this function.
