@@ -227,3 +227,213 @@ async def download_historical(symbols, start, end, extra_days=10, max_concurrent
                 print(f"  ⚠️ {symbol}: No data")
     
     return result_dfs
+
+
+# ---------------------------------------------------------------------------
+# NSE HISTORICAL INDEX DATA
+# ---------------------------------------------------------------------------
+
+async def fetch_index_history(session, index_name, start, end):
+    """
+    Fetch historical daily OHLC data for one NSE index.
+
+    Example index_name: "NIFTY BANK", "NIFTY 50", "NIFTY IT"
+    Dates must be DD-MM-YYYY.
+
+    NSE returns index records inside:
+        data -> indexCloseOnlineRecords
+    """
+    url = "https://www.nseindia.com/api/historicalOR/indicesHistory"
+    params = {
+        "indexType": index_name,
+        "from": start,
+        "to": end
+    }
+
+    try:
+        async with session.get(url, params=params) as response:
+            if response.status != 200:
+                if response.status == 401 or response.status == 403:
+                    print(f"[INDEX WARNING] {index_name}: NSE access denied ({response.status})")
+                return index_name, pd.DataFrame()
+
+            payload = await response.json(content_type=None)
+
+            # NSE normally wraps records in data.indexCloseOnlineRecords.
+            records = payload.get("data", []) if isinstance(payload, dict) else []
+            if isinstance(records, dict):
+                records = records.get("indexCloseOnlineRecords", [])
+            elif isinstance(records, list):
+                # Some NSE responses return the record list directly.
+                records = records
+
+            if not records:
+                return index_name, pd.DataFrame()
+
+            df = pd.DataFrame(records)
+            df.columns = df.columns.astype(str).str.strip()
+
+            # NSE's index history API uses these EOD field names.
+            column_mapping = {
+                "EOD_DATE_INDEX": "date",
+                "EOD_OPEN_INDEX_VAL": "open",
+                "EOD_HIGH_INDEX_VAL": "high",
+                "EOD_LOW_INDEX_VAL": "low",
+                "EOD_CLOSE_INDEX_VAL": "close",
+                "EOD_VOLUME": "volume",
+                "EOD_TOT_TRADED_VAL": "turnover",
+                "EOD_PE": "pe",
+                "EOD_PB": "pb",
+                "EOD_DIV_YIELD": "div_yield",
+                "INDEX_NAME": "index_name"
+            }
+            df = df.rename(columns=column_mapping)
+
+            # Handle alternate date/price names if NSE changes its response.
+            aliases = {
+                "TIMESTAMP": "date",
+                "EOD_DATE": "date",
+                "OPEN_INDEX_VAL": "open",
+                "HIGH_INDEX_VAL": "high",
+                "LOW_INDEX_VAL": "low",
+                "CLOSE_INDEX_VAL": "close"
+            }
+            for old_name, new_name in aliases.items():
+                if old_name in df.columns and new_name not in df.columns:
+                    df = df.rename(columns={old_name: new_name})
+
+            if "date" not in df.columns:
+                return index_name, pd.DataFrame()
+
+            df["date"] = pd.to_datetime(df["date"], errors="coerce", dayfirst=True)
+            df = df.dropna(subset=["date"])
+
+            numeric_cols = [
+                "open", "high", "low", "close", "volume",
+                "turnover", "pe", "pb", "div_yield"
+            ]
+            for col in numeric_cols:
+                if col in df.columns:
+                    df[col] = pd.to_numeric(
+                        df[col].astype(str).str.replace(",", "", regex=False).str.strip(),
+                        errors="coerce"
+                    )
+
+            if "index_name" not in df.columns:
+                df["index_name"] = index_name
+
+            ordered = [
+                "index_name", "date", "open", "high", "low", "close",
+                "volume", "turnover", "pe", "pb", "div_yield"
+            ]
+            df = df[[col for col in ordered if col in df.columns]]
+            df = df.sort_values("date").drop_duplicates(subset=["date"], keep="last")
+            df["date"] = df["date"].dt.strftime("%d-%b-%Y")
+            return index_name, df.reset_index(drop=True)
+
+    except Exception as exc:
+        print(f"[INDEX WARNING] {index_name}: {exc}")
+        return index_name, pd.DataFrame()
+
+
+async def download_index_historical(
+    indices,
+    start,
+    end,
+    max_concurrent=20,
+    verbose=False
+):
+    """
+    Download historical daily OHLC data for multiple NSE indices.
+
+    Args:
+        indices: List such as ["NIFTY 50", "NIFTY BANK"]
+        start: Start date (DD-MM-YYYY)
+        end: End date (DD-MM-YYYY)
+        max_concurrent: Maximum simultaneous NSE requests
+        verbose: Print download progress
+
+    Returns:
+        List of DataFrames in the SAME ORDER as indices.
+        Main columns: index_name, date, open, high, low, close.
+    """
+    if isinstance(indices, str):
+        indices = [indices]
+
+    if end is None:
+        end = (datetime.now() - timedelta(days=1)).strftime("%d-%m-%Y")
+    if start is None:
+        start = (datetime.now() - timedelta(days=5000)).strftime("%d-%m-%Y")
+
+    user_start = datetime.strptime(start, "%d-%m-%Y")
+    user_end = datetime.strptime(end, "%d-%m-%Y")
+    if user_start > user_end:
+        raise ValueError("start date must be on or before end date")
+
+    # Split requests into one-year windows for reliable NSE responses.
+    chunks = []
+    chunk_start = user_start
+    while chunk_start <= user_end:
+        chunk_end = min(chunk_start + timedelta(days=364), user_end)
+        chunks.append((
+            chunk_start.strftime("%d-%m-%Y"),
+            chunk_end.strftime("%d-%m-%Y")
+        ))
+        chunk_start = chunk_end + timedelta(days=1)
+
+    connector = aiohttp.TCPConnector(limit=max_concurrent)
+    timeout = aiohttp.ClientTimeout(total=120)
+    index_data = {name: [] for name in indices}
+
+    async with aiohttp.ClientSession(
+        headers=HEADERS,
+        connector=connector,
+        timeout=timeout
+    ) as session:
+        # Warm up NSE session cookies before calling its API.
+        await session.get("https://www.nseindia.com")
+        await asyncio.sleep(0.3)
+
+        tasks = []
+        task_names = []
+        for index_name in indices:
+            for chunk_start, chunk_end in chunks:
+                tasks.append(
+                    fetch_index_history(session, index_name, chunk_start, chunk_end)
+                )
+                task_names.append(index_name)
+
+        results = await asyncio.gather(*tasks)
+
+        for index_name, df in results:
+            if not df.empty:
+                index_data[index_name].append(df)
+
+    output = []
+    for index_name in indices:
+        if index_data[index_name]:
+            merged = pd.concat(index_data[index_name], ignore_index=True)
+            merged["date_obj"] = pd.to_datetime(
+                merged["date"], format="%d-%b-%Y", errors="coerce"
+            )
+            merged = merged.dropna(subset=["date_obj"])
+            merged = merged.drop_duplicates(subset=["date_obj"], keep="last")
+            merged = merged.sort_values("date_obj")
+
+            mask = (
+                (merged["date_obj"] >= user_start) &
+                (merged["date_obj"] <= user_end)
+            )
+            merged = merged.loc[mask].drop(columns=["date_obj"])
+            merged = merged.reset_index(drop=True)
+        else:
+            merged = pd.DataFrame(
+                columns=["index_name", "date", "open", "high", "low", "close"]
+            )
+
+        output.append(merged)
+        if verbose:
+            print(f"[INDEX] {index_name}: {len(merged)} rows")
+
+    return output
+
