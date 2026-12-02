@@ -144,3 +144,58 @@ download_market_historical(
     use_cache=False
 )
 ```
+
+
+## NSE stock and index premarket snapshot (separate DataFrame)
+
+Historical downloads default to the previous completed day. To get the latest
+pre-open snapshot separately, use `download_premarket()`. This does not change
+historical OHLC candles, indicator calculations, or their SQLite cache tables.
+
+```python
+import asyncio
+from nselocaldb import download_premarket
+
+premarket_df = asyncio.run(
+    download_premarket(
+        stocks=True,
+        indices=True,
+        verbose=True
+    )
+)
+
+print(premarket_df)
+```
+
+The returned DataFrame contains both stock and index rows, identified by
+`record_type` (`STOCK` or `INDEX`). Useful columns include:
+
+- `indicative_price`: stock IEP when NSE supplies it; for indices, the current
+  index value from NSE's allIndices feed.
+- `previous_close`, `change`, `percent_change`
+- Stock quantities: `total_buy_quantity`, `total_sell_quantity`,
+  `total_traded_quantity`
+- Index values: `open`, `high`, `low`
+- `date` and `retrieved_at` (India time) identify the snapshot.
+
+To fetch selected symbols only:
+
+```python
+premarket_df = asyncio.run(
+    download_premarket(
+        stock_symbols=["RELIANCE", "TCS", "HDFCBANK"],
+        index_names=["NIFTY 50", "NIFTY BANK"]
+    )
+)
+```
+
+Each call appends its result to the dedicated `premarket_snapshots` table in
+the same SQLite file (default: `nse_history_cache.sqlite3`). It does not read,
+overwrite, or invalidate the historical `candles` or `coverage` tables.
+Repeated calls are retained as separate timestamped snapshots.
+
+**Timing:** NSE equity pre-open is 09:00–09:15 IST. Stock IEP values are
+indicative until the auction is finalized. The index feed's current value is
+not a guaranteed opening price; outside the pre-open window it may reflect
+live market values. Run this function during the pre-open session when you
+specifically need premarket information.
