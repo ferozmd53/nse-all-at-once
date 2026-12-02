@@ -51,7 +51,7 @@ stock_data = [
     if df is not None and not df.empty
 ]
 
-index_symbols ="NIFTY 50"# symbols.indices()["NIFTY 50"].tolist()
+index_symbols ="NIFTY 50"# symbols.indices()["symbol"].tolist()
 
 print("\n========== NSE INDEX HISTORY ==========")
 
