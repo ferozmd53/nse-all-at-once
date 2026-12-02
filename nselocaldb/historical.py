@@ -1,6 +1,8 @@
 import asyncio
 import aiohttp
 import pandas as pd
+import sqlite3
+import json
 from io import StringIO
 from datetime import datetime, timedelta
 
@@ -447,7 +449,7 @@ async def download_index_historical(
 # AUTOMATIC STOCK / INDEX HISTORY
 # ---------------------------------------------------------------------------
 
-async def download_market_historical(
+async def _download_market_historical_uncached(
     items,
     start,
     end,
@@ -518,3 +520,217 @@ async def download_market_historical(
     # Keep the exact order requested by the caller.
     return [results_by_name.get(name, pd.DataFrame()) for name in items]
 
+
+
+# ---------------------------------------------------------------------------
+# SQLITE CACHE FOR MARKET HISTORY
+# ---------------------------------------------------------------------------
+
+def _cache_date(value):
+    """Convert supported date values to YYYY-MM-DD for stable SQLite keys."""
+    parsed = pd.to_datetime(value, dayfirst=True, errors="coerce")
+    if pd.isna(parsed):
+        raise ValueError(f"Invalid date for SQLite cache: {value}")
+    return parsed.strftime("%Y-%m-%d")
+
+
+def _cache_connect(cache_path):
+    connection = sqlite3.connect(cache_path, timeout=30)
+    connection.execute("""
+        CREATE TABLE IF NOT EXISTS candles (
+            item TEXT NOT NULL,
+            candle_date TEXT NOT NULL,
+            payload TEXT NOT NULL,
+            PRIMARY KEY (item, candle_date)
+        )
+    """)
+    connection.execute("""
+        CREATE TABLE IF NOT EXISTS coverage (
+            item TEXT NOT NULL,
+            start_date TEXT NOT NULL,
+            end_date TEXT NOT NULL,
+            PRIMARY KEY (item, start_date, end_date)
+        )
+    """)
+    connection.commit()
+    return connection
+
+
+def _cache_missing_ranges(connection, item, start_date, end_date):
+    rows = connection.execute(
+        """
+        SELECT start_date, end_date FROM coverage
+        WHERE item = ? AND end_date >= ? AND start_date <= ?
+        ORDER BY start_date
+        """,
+        (item, start_date, end_date)
+    ).fetchall()
+
+    cursor = datetime.strptime(start_date, "%Y-%m-%d").date()
+    finish = datetime.strptime(end_date, "%Y-%m-%d").date()
+    missing = []
+
+    for covered_start, covered_end in rows:
+        covered_start = datetime.strptime(covered_start, "%Y-%m-%d").date()
+        covered_end = datetime.strptime(covered_end, "%Y-%m-%d").date()
+
+        if covered_end < cursor:
+            continue
+        if covered_start > finish:
+            break
+
+        if covered_start > cursor:
+            missing.append((cursor, min(finish, covered_start - timedelta(days=1))))
+
+        cursor = max(cursor, covered_end + timedelta(days=1))
+        if cursor > finish:
+            break
+
+    if cursor <= finish:
+        missing.append((cursor, finish))
+
+    return [
+        (a.strftime("%d-%m-%Y"), b.strftime("%d-%m-%Y"))
+        for a, b in missing if a <= b
+    ]
+
+
+def _cache_read(connection, item, start_date, end_date):
+    rows = connection.execute(
+        """
+        SELECT payload FROM candles
+        WHERE item = ? AND candle_date >= ? AND candle_date <= ?
+        ORDER BY candle_date
+        """,
+        (item, start_date, end_date)
+    ).fetchall()
+
+    if not rows:
+        return pd.DataFrame()
+
+    records = [json.loads(row[0]) for row in rows]
+    return pd.DataFrame(records)
+
+
+def _cache_write(connection, item, df, start_date, end_date):
+    if df is None or df.empty or "date" not in df.columns:
+        return False
+
+    for _, row in df.iterrows():
+        record = row.to_dict()
+        candle_date = _cache_date(record["date"])
+        payload = json.dumps(record, default=str, ensure_ascii=False)
+        connection.execute(
+            """
+            INSERT OR REPLACE INTO candles (item, candle_date, payload)
+            VALUES (?, ?, ?)
+            """,
+            (item, candle_date, payload)
+        )
+
+    # Mark only successful non-empty downloads as covered. Failed/empty
+    # requests remain eligible for retry on the next run.
+    connection.execute(
+        """
+        INSERT OR IGNORE INTO coverage (item, start_date, end_date)
+        VALUES (?, ?, ?)
+        """,
+        (item, start_date, end_date)
+    )
+    connection.commit()
+    return True
+
+
+async def download_market_historical(
+    items,
+    start,
+    end,
+    extra_days=10,
+    max_concurrent=50,
+    verbose=False,
+    use_cache=True,
+    cache_path="nse_history_cache.sqlite3"
+):
+    """
+    Download stock/index history using a persistent SQLite cache.
+
+    Existing cached date ranges are read locally. Only date ranges not already
+    covered in SQLite are requested from NSE. The cache is stored in
+    nse_history_cache.sqlite3 in the current working directory by default.
+
+    Set use_cache=False to force a fresh download.
+    """
+    if not use_cache:
+        return await _download_market_historical_uncached(
+            items=items,
+            start=start,
+            end=end,
+            extra_days=extra_days,
+            max_concurrent=max_concurrent,
+            verbose=verbose
+        )
+
+    if isinstance(items, str):
+        items = [items]
+    items = [str(item).strip() for item in items if str(item).strip()]
+    if not items:
+        return []
+
+    if end is None:
+        end = (datetime.now() - timedelta(days=1)).strftime("%d-%m-%Y")
+    if start is None:
+        start = (datetime.now() - timedelta(days=5000)).strftime("%d-%m-%Y")
+
+    requested_start = _cache_date(start)
+    requested_end = _cache_date(end)
+    if requested_start > requested_end:
+        raise ValueError("start date must be on or before end date")
+
+    connection = _cache_connect(cache_path)
+    try:
+        output = []
+
+        for item in items:
+            missing_ranges = _cache_missing_ranges(
+                connection, item, requested_start, requested_end
+            )
+
+            for missing_start, missing_end in missing_ranges:
+                fresh = await _download_market_historical_uncached(
+                    items=[item],
+                    start=missing_start,
+                    end=missing_end,
+                    extra_days=extra_days,
+                    max_concurrent=max_concurrent,
+                    verbose=verbose
+                )
+                fresh_df = fresh[0] if fresh else pd.DataFrame()
+
+                if not fresh_df.empty:
+                    _cache_write(
+                        connection,
+                        item,
+                        fresh_df,
+                        _cache_date(missing_start),
+                        _cache_date(missing_end)
+                    )
+
+            cached = _cache_read(
+                connection, item, requested_start, requested_end
+            )
+
+            if not cached.empty and "date" in cached.columns:
+                parsed = pd.to_datetime(
+                    cached["date"], dayfirst=True, errors="coerce"
+                )
+                cached = cached.loc[parsed.notna()].copy()
+                cached["_sort_date"] = parsed.loc[parsed.notna()]
+                cached = cached.sort_values("_sort_date")
+                cached = cached.drop(columns=["_sort_date"])
+                cached = cached.reset_index(drop=True)
+
+            output.append(cached)
+
+        return output
+    finally:
+        connection.close()
