@@ -668,6 +668,12 @@ def _cache_connect(cache_path):
             PRIMARY KEY (item, start_date, end_date)
         )
     """)
+    connection.execute("""
+        CREATE TABLE IF NOT EXISTS cache_meta (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        )
+    """)
     connection.commit()
     return connection
 
@@ -833,25 +839,56 @@ async def download_market_historical(
                 )
         connection.commit()
 
-        output = []
+        # The stock source has changed from NSE's CSV endpoint to the
+        # NSE Charting API. Invalidate old stock coverage once so the new
+        # source refreshes stock candles; preserve index coverage and all
+        # cached candle rows until they are replaced by fresh data.
+        source_version = "nse_charting_daily_v1"
+        version_row = connection.execute(
+            "SELECT value FROM cache_meta WHERE key = 'stock_history_source'"
+        ).fetchone()
 
+        if not version_row or version_row[0] != source_version:
+            from .symbols import symbols as symbol_catalog
+            known_indices = set(
+                symbol_catalog.indices().get("symbol", pd.Series(dtype=str))
+                .dropna().astype(str).str.strip()
+            )
+            for item in items:
+                if item not in known_indices:
+                    connection.execute(
+                        "DELETE FROM coverage WHERE item = ?", (item,)
+                    )
+            connection.execute(
+                """INSERT OR REPLACE INTO cache_meta (key, value)
+                   VALUES ('stock_history_source', ?)""",
+                (source_version,)
+            )
+            connection.commit()
+
+        # Group symbols that have the same missing date range. This allows
+        # one shared batch call to download several symbols concurrently,
+        # rather than warming up a separate NSE session for each symbol.
+        range_groups = {}
         for item in items:
             missing_ranges = _cache_missing_ranges(
                 connection, item, requested_start, requested_end
             )
-
             for missing_start, missing_end in missing_ranges:
-                fresh = await _download_market_historical_uncached(
-                    items=[item],
-                    start=missing_start,
-                    end=missing_end,
-                    extra_days=extra_days,
-                    max_concurrent=max_concurrent,
-                    verbose=verbose
-                )
-                fresh_df = fresh[0] if fresh else pd.DataFrame()
+                range_groups.setdefault((missing_start, missing_end), []).append(item)
 
-                if not fresh_df.empty:
+        for (missing_start, missing_end), group_items in range_groups.items():
+            fresh_results = await _download_market_historical_uncached(
+                items=group_items,
+                start=missing_start,
+                end=missing_end,
+                extra_days=extra_days,
+                max_concurrent=max_concurrent,
+                verbose=verbose
+            )
+
+            for item, fresh_df in zip(group_items, fresh_results):
+                if fresh_df is not None and not fresh_df.empty:
                     _cache_write(
                         connection,
                         item,
@@ -860,6 +897,8 @@ async def download_market_historical(
                         _cache_date(missing_end)
                     )
 
+        output = []
+        for item in items:
             cached = _cache_read(
                 connection, item, requested_start, requested_end
             )
