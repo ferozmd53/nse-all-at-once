@@ -181,6 +181,8 @@ def _aggregate_minutes(one_minute, interval):
         "volume": "sum",
     })
     grouped = grouped.dropna(subset=["open", "high", "low", "close"])
+    if interval == "1d":
+        grouped.index = grouped.index.normalize()
     grouped["interval"] = interval
     grouped = grouped.reset_index().rename(columns={"index": "date"})
     grouped["date"] = grouped["date"].dt.strftime("%Y-%m-%d %H:%M:%S")
