@@ -225,8 +225,15 @@ async def download_premarket(
     timeout = aiohttp.ClientTimeout(total=45)
 
     async with aiohttp.ClientSession(headers=HEADERS, timeout=timeout) as session:
-        async with session.get("https://www.nseindia.com") as response:
-            response.raise_for_status()
+        # The NSE homepage sometimes returns 503 while individual API
+        # routes are still available. Treat homepage warm-up as best-effort.
+        try:
+            async with session.get("https://www.nseindia.com") as response:
+                if response.status >= 400 and verbose:
+                    print(f"NSE homepage warm-up returned HTTP {response.status}; trying premarket APIs anyway.")
+        except Exception as exc:
+            if verbose:
+                print(f"NSE homepage warm-up failed ({exc}); trying premarket APIs anyway.")
         await asyncio.sleep(0.25)
 
         if stocks:
