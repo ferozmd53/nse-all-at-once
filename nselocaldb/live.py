@@ -201,8 +201,16 @@ async def download_live_ohlcv(
     async with aiohttp.ClientSession(
         headers=headers, timeout=timeout, connector=connector
     ) as session:
-        async with session.get(NSE_HOME) as response:
-            response.raise_for_status()
+        # NSE's homepage can intermittently return 403/503 even while
+        # the JSON endpoints are reachable. Warm cookies when possible, but
+        # never let a homepage-only failure block the actual quote requests.
+        try:
+            async with session.get(NSE_HOME) as response:
+                if response.status >= 400 and verbose:
+                    print(f"NSE homepage warm-up returned HTTP {response.status}; trying data APIs anyway.")
+        except Exception as exc:
+            if verbose:
+                print(f"NSE homepage warm-up failed ({exc}); trying data APIs anyway.")
         await asyncio.sleep(0.5)
         # Warm the NSE market-data route in the same cookie session.
         try:
