@@ -1,14 +1,13 @@
 # NSE All At Once
 
-A Python package to download NSE (National Stock Exchange of India) historical data for multiple equity/futures symbols and indices, cache candles locally in SQLite, and calculate daily technical indicators.
+A Python package to download NSE (National Stock Exchange of India) historical data for multiple NSE equity symbols and indices, cache candles locally in SQLite, and calculate daily technical indicators.
 
 ## Installation
 
 Run in Command Prompt:
 
 ```bat
-pip uninstall nselocaldb -y
-pip install --upgrade --no-cache-dir git+https://github.com/ferozmd53/nse-all-at-once.git
+C:\\Python313\\python.exe -m pip install --upgrade --no-cache-dir git+https://github.com/ferozmd53/nse-all-at-once.git
 ```
 
 ## Download stock and index history
@@ -91,20 +90,22 @@ if frames:
 
     columns = [
         "symbol", "date", "open", "close",
-        "nwe", "nwe_upper", "nwe_lower",
-        "nwe_buy", "nwe_sell",
-        "constant_mirror", "constant_mirror_sell"
+        "NADA_UPR", "NADA_LWRr", "NADA_buy", "NADA_sell",
+        "mirror", "mirror_sell"
     ]
     print(daily_df[[c for c in columns if c in daily_df.columns]].tail(20))
 ```
 
 ### Output columns
 
-- `nwe`: NWE center line
-- `nwe_upper`, `nwe_lower`: NWE bands
-- `nwe_buy`, `nwe_sell`: Boolean NWE crossing signals
-- `constant_mirror`: Constant Mirror line
-- `constant_mirror_sell`: `SELL` when daily open is below Constant Mirror; otherwise blank
+- `NADA_UPR`, `NADA_LWRr`: NWE upper and lower bands
+- `NADA_buy`, `NADA_sell`: `BUY` / blank and `SELL` / blank crossing signals
+- `mirror`: Constant Mirror line
+- `mirror_sell`: `SELL` when daily open is below Constant Mirror; otherwise blank
+
+The public DataFrame intentionally omits the intermediate NWE center-line column
+and renames the indicator fields to the compact names above. These names match
+the current package output; no indicator formula is changed by this documentation update.
 
 For a non-repainting NWE calculation, set `repaint=False`:
 
