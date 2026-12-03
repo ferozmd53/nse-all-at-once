@@ -257,7 +257,7 @@ def download_intraday_historical(
         start/end: Date or datetime strings; naive values are interpreted as IST.
                    Defaults are the previous 5 trading-calendar days through now.
         intervals: Any combination of "1m", "5m", "15m", "1h", "1d", "1w".
-        segment: "EQ" for equities or "IDX" for indices.
+        segment: "AUTO" (default in download_all_timeframes), "EQ" for equities or "IDX" for indices.
         cache_path: Separate intraday tables are stored in this SQLite file.
         use_cache: Read cached candles and request only uncovered time ranges.
         verbose: Print per-symbol/interval status.
@@ -301,13 +301,22 @@ def download_intraday_historical(
     output = []
     try:
         for requested_symbol in items:
-            try:
-                info = _fetch_symbol_info(session, requested_symbol, segment, selected_base)
-                actual_symbol = str(info["symbol"])
-            except Exception as exc:
+            info = None
+            lookup_error = None
+            segments = ("EQ", "IDX") if str(segment).upper() == "AUTO" else (str(segment).upper(),)
+            for current_segment in segments:
+                try:
+                    info = _fetch_symbol_info(
+                        session, requested_symbol, current_segment, selected_base
+                    )
+                    break
+                except Exception as exc:
+                    lookup_error = exc
+            if info is None:
                 if verbose:
-                    print(f"{requested_symbol}: symbol lookup failed: {exc}")
+                    print(f"{requested_symbol}: symbol lookup failed: {lookup_error}")
                 continue
+            actual_symbol = str(info["symbol"])
 
             for interval in intervals:
                 frames = []
@@ -374,7 +383,7 @@ def download_all_timeframes(
     start=None,
     end=None,
     intervals=("1m", "5m", "15m", "1h", "1d", "1w"),
-    segment="EQ",
+    segment="AUTO",
     cache_path="nse_history_cache.sqlite3",
     use_cache=True,
     verbose=False,
