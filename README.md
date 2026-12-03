@@ -92,6 +92,9 @@ SQLite makes local reads fast but cannot remove network latency.
 
 Use the same NSE Charting API downloader for intraday, daily and weekly candles.
 All selected intervals are returned in one DataFrame and use the SQLite candle cache.
+NWE bands/signals and Constant Mirror indicators are calculated independently
+for each symbol and timeframe by default; the indicator formulas and defaults
+are the same as the existing daily indicator function.
 
 Supported intervals: `1m`, `5m`, `15m`, `1h`, `1d`, `1w`.
 
@@ -110,5 +113,7 @@ df = download_all_timeframes(
 print(df.to_string(index=False))
 ```
 
-Output columns: `symbol, interval, date, open, high, low, close, volume`.
-Intraday dates include IST time; daily and weekly dates contain only the trading date.
+Output includes the OHLCV columns plus `NADA_UPR`, `NADA_LWRr`,
+`NADA_buy`, `NADA_sell`, `mirror`, `mirror_sell`, `cls_above` and
+`cls_belo`. Intraday dates include IST time; daily and weekly dates contain
+only the trading date. Use `include_indicators=False` to return raw OHLCV only.
