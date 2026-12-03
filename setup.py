@@ -15,6 +15,7 @@ setup(
         "pandas",
         "duckdb",
         "requests",
+        "curl_cffi",
         "pyarrow"
     ],
     python_requires=">=3.8",
