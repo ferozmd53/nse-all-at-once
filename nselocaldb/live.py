@@ -7,6 +7,7 @@ download/cache modules are not modified.
 """
 from __future__ import annotations
 
+import base64
 import json
 import sqlite3
 import threading
@@ -18,7 +19,7 @@ import pandas as pd
 from curl_cffi import requests
 
 from .intraday import (
-    CHART_BASE, HEADERS, IST, _fetch_candles, _fetch_symbol_info,
+    CHART_BASE, HEADERS, IST, _normalise_payload, _fetch_symbol_info,
 )
 from .indicators import add_daily_indicators
 
@@ -252,6 +253,46 @@ def get_live_indicators(items=None, intervals=LIVE_INTERVALS, limit=1,
         con.close()
 
 
+
+def _fetch_live_candles(session, info, start_ts, end_ts):
+    """Fetch only the requested recent time range (not the full NSE history)."""
+    token_text = f"{info['scripcode']}-{datetime.now(IST).strftime('%d%m%Y')}"
+    token = base64.b64encode(token_text.encode("utf-8")).decode("ascii")
+    params = {
+        "token": token,
+        "fromDate": int(start_ts),
+        "toDate": int(end_ts),
+        "symbol": info["symbol"],
+        "symbolType": info["type"],
+        "chartType": "I",
+        "timeInterval": 60,
+    }
+    last_error = None
+    for attempt in range(1, 4):
+        try:
+            response = session.get(
+                CHART_BASE + "/v1/charts/symbolHistoricalData",
+                params=params,
+                timeout=20,
+            )
+            response.raise_for_status()
+            payload = response.json()
+            if isinstance(payload, dict) and payload.get("status") is False:
+                raise ValueError(f"NSE rejected live request: {payload}")
+            frame = _normalise_payload(
+                payload, str(info["symbol"]), "1m",
+                start_ts=start_ts, end_ts=end_ts,
+            )
+            if not frame.empty:
+                return frame
+            last_error = "NSE returned no candles for the requested range"
+        except Exception as exc:
+            last_error = str(exc)
+        if attempt < 3:
+            time.sleep(attempt)
+    raise RuntimeError(f"{info['symbol']} live fetch failed: {last_error}")
+
+
 def run_live(items, poll_seconds=5, history_days=5,
              intervals=LIVE_INTERVALS, cache_path="nse_history_cache.sqlite3",
              segment="EQ", stop_event=None, verbose=True):
@@ -296,11 +337,23 @@ def run_live(items, poll_seconds=5, history_days=5,
                     info = infos[requested]
                     actual = str(info["symbol"])
                     now = datetime.now(IST)
-                    start_ts = int((now - timedelta(days=history_days)).timestamp())
                     end_ts = int(now.timestamp())
+                    previous = con.execute(
+                        """SELECT MAX(candle_time) FROM live_candles
+                           WHERE symbol=? AND interval='1m'""",
+                        (actual,),
+                    ).fetchone()[0]
+                    # First run gets a small warm-up window. Later polls request
+                    # only the last saved candle onward, with a 2-minute overlap
+                    # so the still-forming candle can be refreshed.
+                    start_ts = (
+                        max(0, int(previous) - 120)
+                        if previous is not None
+                        else int((now - timedelta(days=history_days)).timestamp())
+                    )
                     try:
-                        one_minute = _fetch_candles(
-                            session, CHART_BASE, info, "1m", start_ts, end_ts
+                        one_minute = _fetch_live_candles(
+                            session, info, start_ts, end_ts
                         )
                         if one_minute.empty:
                             if verbose:
