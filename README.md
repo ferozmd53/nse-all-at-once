@@ -6,6 +6,14 @@ A Python package to download NSE historical daily and intraday OHLCV data, cache
 
 Run in Command Prompt:
 
+**1. Uninstall the existing version**
+
+```bat
+C:\Python313\python.exe -m pip uninstall nselocaldb -y
+```
+
+**2. Install the latest GitHub version**
+
 ```bat
 C:\Python313\python.exe -m pip install --upgrade --no-cache-dir git+https://github.com/ferozmd53/nse-all-at-once.git
 ```
