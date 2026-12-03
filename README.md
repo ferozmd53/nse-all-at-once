@@ -53,3 +53,37 @@ df = download_intraday_historical(
 print(df.to_string(index=False))
 ```
  OHLC can be aggregated safely. NSE charting endpoints and access rules may change; request failures are printed when `verbose=True`.
+
+
+## Live OHLCV and indicators (SQLite)
+
+The live updater polls the NSE charting 1-minute candle endpoint and stores
+all timeframes in the same SQLite file. It builds 5m, 15m, 1h and daily candles
+locally from the 1m feed. Existing daily and intraday history in that database
+is copied into the live tables for indicator warm-up.
+
+```python
+from nselocaldb import run_live, get_live_data, get_live_indicators
+
+items = ["INDHOTEL", "RELIANCE"]
+
+try:
+    run_live(
+        items=items,
+        poll_seconds=5,
+        history_days=5,
+        cache_path="nse_history_cache.sqlite3",
+        verbose=True,
+    )
+except KeyboardInterrupt:
+    print("Live updater stopped.")
+
+# Read the latest stored candles and indicators (no network request).
+print(get_live_data(items, intervals=["1m", "5m", "15m", "1h", "1d"], limit=5))
+print(get_live_indicators(items, intervals=["1m", "5m", "15m", "1h", "1d"]))
+```
+
+Live tables are `live_candles` and `live_indicators`. SQLite WAL mode and
+indexed symbol/timeframe lookups are enabled. The updater uses polling, so
+refresh speed depends on the NSE response and the configured polling interval;
+SQLite makes local reads fast but cannot remove network latency.
