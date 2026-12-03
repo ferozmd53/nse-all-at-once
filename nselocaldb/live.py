@@ -144,10 +144,14 @@ def _sync_existing_history(con, symbols):
     con.commit()
 
 
-def _read_frame(con, symbol, interval, limit=None):
+def _read_frame(con, symbol, interval, limit=None, start_ts=None):
     sql = """SELECT payload FROM live_candles
-             WHERE symbol=? AND interval=? ORDER BY candle_time"""
+             WHERE symbol=? AND interval=?"""
     args = [symbol, interval]
+    if start_ts is not None:
+        sql += " AND candle_time>=?"
+        args.append(int(start_ts))
+    sql += " ORDER BY candle_time"
     if limit:
         sql = """SELECT payload FROM (
                    SELECT payload, candle_time FROM live_candles
@@ -158,6 +162,26 @@ def _read_frame(con, symbol, interval, limit=None):
     if not rows:
         return pd.DataFrame(columns=OHLCV)
     return pd.DataFrame([json.loads(row[0]) for row in rows])
+
+
+def _aggregation_start(timestamp, interval):
+    """Return the active NSE aggregation bucket start in IST."""
+    dt = datetime.fromtimestamp(int(timestamp), tz=IST)
+    if interval == "1d":
+        bucket = dt.replace(hour=0, minute=0, second=0, microsecond=0)
+    elif interval == "1h":
+        minutes_from_open = dt.hour * 60 + dt.minute - (9 * 60 + 15)
+        bucket_minute = (9 * 60 + 15) + (minutes_from_open // 60) * 60
+        hour, minute = divmod(bucket_minute, 60)
+        bucket = dt.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    else:
+        minutes = 5 if interval == "5m" else 15
+        bucket = dt.replace(
+            minute=(dt.minute // minutes) * minutes,
+            second=0,
+            microsecond=0,
+        )
+    return int(bucket.timestamp())
 
 
 def _aggregate_minutes(one_minute, interval):
@@ -191,6 +215,26 @@ def _aggregate_minutes(one_minute, interval):
 
 
 def _refresh_indicators(con, symbol, interval):
+    latest_row = con.execute(
+        """SELECT candle_time, payload FROM live_candles
+           WHERE symbol=? AND interval=?
+           ORDER BY candle_time DESC LIMIT 1""",
+        (symbol, interval),
+    ).fetchone()
+    if latest_row is None:
+        return None
+    saved_row = con.execute(
+        """SELECT payload FROM live_indicators
+           WHERE symbol=? AND interval=?
+           ORDER BY candle_time DESC LIMIT 1""",
+        (symbol, interval),
+    ).fetchone()
+    if saved_row:
+        latest_candle = json.loads(latest_row[1])
+        saved_indicator = json.loads(saved_row[0])
+        fields = ("date", "open", "high", "low", "close", "volume")
+        if all(latest_candle.get(key) == saved_indicator.get(key) for key in fields):
+            return saved_indicator
     frame = _read_frame(con, symbol, interval)
     if frame.empty or len(frame) < 3:
         return None
@@ -360,11 +404,27 @@ def run_live(items, poll_seconds=5, history_days=5,
                                 print(actual, "no latest 1m candles returned")
                             continue
 
+                        one_minute, validation = _validate_ohlcv(one_minute)
+                        if verbose and any(validation.values()):
+                            print(
+                                f"{actual} 1m validation | "
+                                f"invalid OHLC: {validation['invalid_ohlc']} | "
+                                f"duplicates: {validation['duplicates']} | "
+                                f"missing gaps: {validation['missing_gaps']}"
+                            )
+                        if one_minute.empty:
+                            continue
                         _store_frame(con, one_minute, "1m")
-                        base = _read_frame(con, actual, "1m")
+                        first_stamp = min(_stamp(value) for value in one_minute["date"])
                         for interval in intervals:
                             if interval == "1m":
                                 continue
+                            bucket_start = _aggregation_start(first_stamp, interval)
+                            # Read only from the active bucket, not the complete
+                            # multi-year 1m table, on every polling cycle.
+                            base = _read_frame(
+                                con, actual, "1m", start_ts=bucket_start
+                            )
                             aggregated = _aggregate_minutes(base, interval)
                             _store_frame(con, aggregated, interval)
 
