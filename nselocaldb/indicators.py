@@ -248,10 +248,10 @@ def add_daily_indicators(
 
     # Add simple close-position checks against the NWE bands.
     # The matching column contains "above" or "below"; otherwise it stays blank.
-    result["cls_above"] = np.where(
+    result["NAD_above"] = np.where(
         result["close"].gt(result["nwe_upper"]), "above", ""
     )
-    result["cls_belo"] = np.where(
+    result["NAD_below"] = np.where(
         result["close"].lt(result["nwe_lower"]), "below", ""
     )
 
