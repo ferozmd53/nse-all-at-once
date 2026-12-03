@@ -1,7 +1,7 @@
-"""NSE charting intraday OHLCV downloader with a separate SQLite cache.
+"""NSE Charting API OHLCV downloader for intraday, daily and weekly candles.
 
-Historical intervals are requested in seconds: 60, 300, 900 and 3600.
-This module does not modify the daily candles/coverage cache.
+All timeframes use the same endpoint and the same SQLite candle/coverage cache.
+Intraday intervals use seconds; daily and weekly use chartType D/W with interval 1.
 """
 from __future__ import annotations
 
@@ -17,7 +17,14 @@ from curl_cffi import requests
 
 IST = ZoneInfo("Asia/Kolkata")
 CHART_BASE = "https://charting.nseindia.in"
-INTERVALS = {"1m": 60, "5m": 300, "15m": 900, "1h": 3600}
+INTERVALS = {
+    "1m": ("I", 60),
+    "5m": ("I", 300),
+    "15m": ("I", 900),
+    "1h": ("I", 3600),
+    "1d": ("D", 1),
+    "1w": ("W", 1),
+}
 COLUMNS = ["symbol", "interval", "date", "open", "high", "low", "close", "volume"]
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36",
@@ -28,15 +35,22 @@ HEADERS = {
 }
 
 
-def _as_ist(value, default=None):
+def _as_ist(value, default=None, end_of_day=False):
     if value is None:
         return default
     if isinstance(value, (int, float)):
         return datetime.fromtimestamp(value, tz=timezone.utc).astimezone(IST)
+    date_only = isinstance(value, str) and len(value.strip()) <= 10 and not any(
+        marker in value for marker in ("T", ":", " ")
+    )
     parsed = pd.to_datetime(value, dayfirst=True, errors="raise")
     if parsed.tzinfo is None:
-        return parsed.to_pydatetime().replace(tzinfo=IST)
-    return parsed.to_pydatetime().astimezone(IST)
+        result = parsed.to_pydatetime().replace(tzinfo=IST)
+    else:
+        result = parsed.to_pydatetime().astimezone(IST)
+    if end_of_day and date_only:
+        result = result.replace(hour=23, minute=59, second=59, microsecond=0)
+    return result
 
 
 def _cache_connect(path):
@@ -124,7 +138,10 @@ def _normalise_payload(payload, symbol, interval, start_ts=None, end_ts=None):
             records.append({
                 "symbol": symbol,
                 "interval": interval,
-                "date": dt.strftime("%Y-%m-%d %H:%M:%S"),
+                "date": dt.strftime(
+                    "%Y-%m-%d" if interval in ("1d", "1w")
+                    else "%Y-%m-%d %H:%M:%S"
+                ),
                 "open": float(o),
                 "high": float(h),
                 "low": float(l),
@@ -170,14 +187,15 @@ def _fetch_candles(session, base, info, interval, start_ts, end_ts):
     # Retry the exact browser-verified request after refreshing charting cookies.
     token_text = f"{info['scripcode']}-{datetime.now(IST).strftime('%d%m%Y')}"
     token = base64.b64encode(token_text.encode("utf-8")).decode("ascii")
+    chart_type, time_interval = INTERVALS[interval]
     params = {
         "token": token,
-        "fromDate": 0,
+        "fromDate": int(start_ts),
         "toDate": int(end_ts),
         "symbol": info["symbol"],
         "symbolType": info["type"],
-        "chartType": "I",
-        "timeInterval": INTERVALS[interval],
+        "chartType": chart_type,
+        "timeInterval": time_interval,
     }
 
     last_error = None
@@ -230,13 +248,15 @@ def download_intraday_historical(
     use_cache=True,
     verbose=False,
 ):
-    """Download NSE charting intraday candles and return one clean DataFrame.
+    """Download NSE Charting candles for intraday, daily and weekly intervals.
+
+    Supported intervals: 1m, 5m, 15m, 1h, 1d and 1w.
 
     Args:
         items: One NSE symbol or a list, e.g. "INDHOTEL" or ["INDHOTEL", "RELIANCE"].
         start/end: Date or datetime strings; naive values are interpreted as IST.
                    Defaults are the previous 5 trading-calendar days through now.
-        intervals: Any combination of "1m", "5m", "15m", "1h".
+        intervals: Any combination of "1m", "5m", "15m", "1h", "1d", "1w".
         segment: "EQ" for equities or "IDX" for indices.
         cache_path: Separate intraday tables are stored in this SQLite file.
         use_cache: Read cached candles and request only uncovered time ranges.
@@ -251,12 +271,15 @@ def download_intraday_historical(
     intervals = list(dict.fromkeys(intervals))
     invalid = [x for x in intervals if x not in INTERVALS]
     if invalid:
-        raise ValueError("Unsupported intervals: " + ", ".join(invalid))
+        raise ValueError(
+            "Unsupported intervals: " + ", ".join(invalid)
+            + ". Use 1m, 5m, 15m, 1h, 1d or 1w."
+        )
     if not items or not intervals:
         return pd.DataFrame(columns=COLUMNS)
 
     now = datetime.now(IST)
-    end_dt = _as_ist(end, now)
+    end_dt = _as_ist(end, now, end_of_day=True)
     start_dt = _as_ist(start, end_dt - timedelta(days=5))
     if start_dt >= end_dt:
         raise ValueError("start must be earlier than end")
@@ -344,3 +367,33 @@ def download_intraday_historical(
     result["_sort"] = pd.to_datetime(result["date"], errors="coerce")
     result = result.sort_values(["symbol", "interval", "_sort"]).drop(columns="_sort")
     return result.reset_index(drop=True)
+
+
+def download_all_timeframes(
+    items,
+    start=None,
+    end=None,
+    intervals=("1m", "5m", "15m", "1h", "1d", "1w"),
+    segment="EQ",
+    cache_path="nse_history_cache.sqlite3",
+    use_cache=True,
+    verbose=False,
+):
+    """Download all requested NSE timeframes in one call.
+
+    Returns one DataFrame with columns:
+    symbol, interval, date, open, high, low, close, volume.
+
+    Daily and weekly rows contain date only; intraday rows contain IST time.
+    The same SQLite candle cache is used for all six supported intervals.
+    """
+    return download_intraday_historical(
+        items=items,
+        start=start,
+        end=end,
+        intervals=intervals,
+        segment=segment,
+        cache_path=cache_path,
+        use_cache=use_cache,
+        verbose=verbose,
+    )
