@@ -48,7 +48,7 @@ else:
 
 NSE charting historical data is available through `download_intraday_historical()`. It supports 1-minute, 5-minute, 15-minute and 1-hour candles. Intraday candles are stored in separate `intraday_candles` and `intraday_coverage` tables in the same SQLite file; the existing daily `candles` and `coverage` tables are not modified.
 
-The function looks up the NSE charting scripcode for each symbol, requests only uncovered time ranges, and returns a clean combined DataFrame.
+The function looks up the NSE charting scripcode for each symbol, creates the date-based Base64 token required by NSE, requests the charting endpoint using browser-compatible HTTP, and returns a clean combined DataFrame. Supported intervals use NSE's seconds values: 60 (1m), 300 (5m), 900 (15m) and 3600 (1h). The response timestamps are converted from milliseconds to Asia/Kolkata time.
 
 ```python
 from nselocaldb import download_intraday_historical
