@@ -8,31 +8,48 @@ from .utils import HEADERS
 class symbols:
 
     @staticmethod
-    def _request(url, params=None):
+    def _request(url, params=None, retries=3):
+        """
+        Request an NSE JSON endpoint with bounded retries.
 
-        session = requests.Session()
+        Homepage warm-up is best-effort: NSE can return 503 for the home page
+        while a data endpoint is still reachable. Retry transient API errors
+        with a short exponential delay and always close the HTTP session.
+        """
+        last_error = None
 
-        session.get(
-            "https://www.nseindia.com",
-            headers=HEADERS,
-            timeout=30
-        )
+        with requests.Session() as session:
+            try:
+                session.get(
+                    "https://www.nseindia.com",
+                    headers=HEADERS,
+                    timeout=15
+                )
+            except requests.RequestException:
+                # Do not block the actual API request on a homepage failure.
+                pass
 
-        time.sleep(0.5)
+            for attempt in range(max(1, int(retries))):
+                try:
+                    response = session.get(
+                        url,
+                        headers=HEADERS,
+                        params=params,
+                        timeout=30
+                    )
+                    if response.status_code in (403, 408, 425, 429, 500, 502, 503, 504):
+                        response.raise_for_status()
+                    response.raise_for_status()
+                    payload = response.json()
+                    return payload if isinstance(payload, dict) else {}
+                except (requests.RequestException, ValueError) as exc:
+                    last_error = exc
+                    if attempt + 1 < max(1, int(retries)):
+                        time.sleep(min(2 ** attempt, 4))
 
-        response = session.get(
-            url,
-            headers=HEADERS,
-            params=params,
-            timeout=30
-        )
-        response.raise_for_status()
-
-        try:
-            return response.json()
-
-        except ValueError:
-            return {}
+        if last_error is not None:
+            raise last_error
+        return {}
 
     @staticmethod
     def fo():
