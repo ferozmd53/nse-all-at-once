@@ -247,12 +247,12 @@ def add_daily_indicators(
     ].round(2)
 
     # Add simple close-position checks against the NWE bands.
-    # A blank means the condition is not met or the band is not yet available.
-    result["close_above_upper"] = np.where(
-        result["close"].gt(result["nwe_upper"]), "YES", ""
+    # The matching column contains "above" or "below"; otherwise it stays blank.
+    result["cls_above"] = np.where(
+        result["close"].gt(result["nwe_upper"]), "above", ""
     )
-    result["close_below_lower"] = np.where(
-        result["close"].lt(result["nwe_lower"]), "YES", ""
+    result["cls_belo"] = np.where(
+        result["close"].lt(result["nwe_lower"]), "below", ""
     )
 
     # Remove columns not required in the final indicator DataFrame/CSV.
