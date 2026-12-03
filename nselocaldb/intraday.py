@@ -248,9 +248,7 @@ def _fetch_candles(session, base, info, interval, start_ts, end_ts):
     )
 
 class _DownloadProgress:
-    """Render one live-updating terminal line without scrolling logs."""
-
-    _SPINNER = ("|", "/", "-", "\\")
+    """Show a Tkinter progress dashboard that works alongside Python IDLE."""
 
     def __init__(self, total):
         self.total = total
@@ -261,10 +259,16 @@ class _DownloadProgress:
         self.started = time.monotonic()
         self._lock = threading.Lock()
         self._stop = threading.Event()
+        self._ready = threading.Event()
+        self._success = True
         self._thread = threading.Thread(target=self._run, daemon=True)
+        self._root = None
+        self._window_closed = False
 
     def start(self):
         self._thread.start()
+        # Let the dashboard open before the downloader starts its first request.
+        self._ready.wait(timeout=3)
 
     def update(self, current=None, completed=0, candles=0, failures=0):
         with self._lock:
@@ -274,42 +278,154 @@ class _DownloadProgress:
             self.candles += candles
             self.failures += failures
 
-    def _render(self, final=False, success=True):
+    def _snapshot(self):
         with self._lock:
-            completed = self.completed
-            candles = self.candles
-            failures = self.failures
-            current = self.current
-
-        elapsed = int(time.monotonic() - self.started)
-        clock = f"{elapsed // 3600:02d}:{(elapsed % 3600) // 60:02d}:{elapsed % 60:02d}"
-        if final:
-            line = (
-                f"NSE DOWNLOADER  {'✓ COMPLETED' if success else '! STOPPED'}"
-                f" | {completed}/{self.total} tasks | {candles:,} candles"
-                f" | {clock} | errors: {failures}"
-            )
-        else:
-            spinner = self._SPINNER[int(time.monotonic() * 4) % len(self._SPINNER)]
-            line = (
-                f"NSE DOWNLOADER  {spinner}  {clock}"
-                f" | {completed}/{self.total} tasks"
-                f" | {candles:,} candles | {current} | errors: {failures}"
-            )
-        sys.stdout.write("\r" + line + " " * 20)
-        sys.stdout.flush()
+            return self.completed, self.candles, self.failures, self.current
 
     def _run(self):
-        self._render()
-        while not self._stop.wait(0.5):
-            self._render()
+        try:
+            import tkinter as tk
+            from tkinter import ttk
+
+            root = tk.Tk()
+            self._root = root
+            root.title("NSE DATA DOWNLOADER")
+            root.geometry("520x330")
+            root.minsize(460, 300)
+            root.configure(bg="#101820")
+            root.protocol("WM_DELETE_WINDOW", self._close_window)
+
+            outer = tk.Frame(root, bg="#101820", padx=24, pady=20)
+            outer.pack(fill="both", expand=True)
+
+            tk.Label(
+                outer, text="NSE DATA DOWNLOADER",
+                font=("Segoe UI", 15, "bold"),
+                fg="#FFFFFF", bg="#101820"
+            ).pack(anchor="w")
+
+            self._status_label = tk.Label(
+                outer, text="RUNNING",
+                font=("Segoe UI", 9, "bold"),
+                fg="#55D6A7", bg="#101820"
+            )
+            self._status_label.pack(anchor="w", pady=(8, 0))
+
+            self._clock_label = tk.Label(
+                outer, text="00:00:00",
+                font=("Segoe UI", 30, "bold"),
+                fg="#FFFFFF", bg="#101820"
+            )
+            self._clock_label.pack(anchor="w", pady=(2, 0))
+
+            tk.Label(
+                outer, text="ELAPSED TIME",
+                font=("Segoe UI", 8),
+                fg="#9AA8B5", bg="#101820"
+            ).pack(anchor="w")
+
+            style = ttk.Style(root)
+            style.theme_use("clam")
+            style.configure(
+                "NSE.Horizontal.TProgressbar",
+                troughcolor="#263442",
+                background="#35B88A",
+                bordercolor="#263442",
+                lightcolor="#35B88A",
+                darkcolor="#35B88A",
+                thickness=13,
+            )
+            self._bar = ttk.Progressbar(
+                outer, maximum=max(self.total, 1),
+                style="NSE.Horizontal.TProgressbar"
+            )
+            self._bar.pack(fill="x", pady=(18, 5))
+
+            self._percent_label = tk.Label(
+                outer, text=f"0% completed  |  0 / {self.total} tasks",
+                font=("Segoe UI", 10, "bold"),
+                fg="#FFFFFF", bg="#101820"
+            )
+            self._percent_label.pack(anchor="w", pady=(0, 14))
+
+            self._current_label = tk.Label(
+                outer, text="Currently processing: Starting",
+                font=("Segoe UI", 10),
+                fg="#DCE5EC", bg="#101820", anchor="w"
+            )
+            self._current_label.pack(anchor="w", pady=3)
+
+            self._candles_label = tk.Label(
+                outer, text="Candles downloaded: 0",
+                font=("Segoe UI", 10),
+                fg="#DCE5EC", bg="#101820", anchor="w"
+            )
+            self._candles_label.pack(anchor="w", pady=3)
+
+            self._errors_label = tk.Label(
+                outer, text="Errors: 0",
+                font=("Segoe UI", 10),
+                fg="#DCE5EC", bg="#101820", anchor="w"
+            )
+            self._errors_label.pack(anchor="w", pady=3)
+
+            self._ready.set()
+            self._refresh()
+            root.mainloop()
+        except Exception as exc:
+            # Keep downloading even if Tk is unavailable (for example, on a
+            # headless machine). The final status is still reported by caller.
+            self._gui_error = str(exc)
+            self._ready.set()
+
+    def _refresh(self):
+        if self._window_closed or self._root is None:
+            return
+
+        completed, candles, failures, current = self._snapshot()
+        elapsed = int(time.monotonic() - self.started)
+        clock = f"{elapsed // 3600:02d}:{(elapsed % 3600) // 60:02d}:{elapsed % 60:02d}"
+        percent = int(completed * 100 / self.total) if self.total else 100
+
+        self._clock_label.configure(text=clock)
+        self._bar["value"] = min(completed, self.total)
+        self._percent_label.configure(
+            text=f"{percent}% completed  |  {completed} / {self.total} tasks"
+        )
+        self._current_label.configure(text=f"Currently processing: {current}")
+        self._candles_label.configure(text=f"Candles downloaded: {candles:,}")
+        self._errors_label.configure(text=f"Errors: {failures}")
+
+        if self._stop.is_set():
+            self._status_label.configure(
+                text="COMPLETED" if self._success else "STOPPED",
+                fg="#55D6A7" if self._success else "#FFB86B",
+            )
+            self._current_label.configure(
+                text="Download finished" if self._success else "Download stopped"
+            )
+            self._root.after(1800, self._destroy_window)
+        else:
+            self._root.after(250, self._refresh)
+
+    def _close_window(self):
+        # Closing the dashboard does not cancel the data download.
+        self._window_closed = True
+        self._destroy_window()
+
+    def _destroy_window(self):
+        if self._root is not None:
+            try:
+                self._root.destroy()
+            except Exception:
+                pass
+            self._root = None
 
     def finish(self, success=True):
+        self._success = success
         self._stop.set()
-        self._thread.join()
-        self._render(final=True, success=success)
-        sys.stdout.write("\n")
-        sys.stdout.flush()
+        if self._thread.is_alive():
+            self._thread.join(timeout=2)
 
 
 def download_intraday_historical(
