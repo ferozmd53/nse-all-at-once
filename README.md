@@ -23,6 +23,7 @@ import pandas as pd
 from nselocaldb import download_market_historical
 from nselocaldb import symbols
 from nselocaldb import add_daily_indicators
+from nselocaldb import download_intraday_historical
 
 STOCK = symbols.fo()["symbol"].tolist()[:5]
 items = STOCK + ["NIFTY 50", "NIFTY BANK"]
@@ -42,6 +43,14 @@ if data:
     print(final_df.tail(5))
 else:
     print("No historical data returned.")
+df = download_intraday_historical(
+    items=["INDHOTEL", "RELIANCE"],
+    start="01-12-2026",
+    intervals=["1m", "5m", "15m", "1h"],
+    verbose=True
+)
+
+print(df.to_string(index=False))
 ```
 
 ## Download intraday OHLCV candles
