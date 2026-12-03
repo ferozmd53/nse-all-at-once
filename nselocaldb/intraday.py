@@ -450,7 +450,7 @@ def download_intraday_historical(
         segment: "AUTO" (default in download_all_timeframes), "EQ" for equities or "IDX" for indices.
         cache_path: Separate intraday tables are stored in this SQLite file.
         use_cache: Read cached candles and request only uncovered time ranges.
-        verbose: Show one live-updating progress line (no scrolling logs).
+        verbose: Show a separate live-updating progress dashboard.
 
     Returns:
         DataFrame columns: symbol, interval, date, open, high, low, close, volume.
