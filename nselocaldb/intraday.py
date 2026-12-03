@@ -232,7 +232,8 @@ def download_intraday_historical(
     selected_base = None
     for base in CHART_BASES:
         try:
-            session.get(base + "/", timeout=15)
+            chart_home = session.get(base + "/", timeout=15)
+            chart_home.raise_for_status()
             # Warm up the NSE main site as well; some deployments set cookies there.
             session.get("https://www.nseindia.com", timeout=15)
             selected_base = base
