@@ -43,7 +43,12 @@ def _as_ist(value, default=None, end_of_day=False):
     date_only = isinstance(value, str) and len(value.strip()) <= 10 and not any(
         marker in value for marker in ("T", ":", " ")
     )
-    parsed = pd.to_datetime(value, dayfirst=True, errors="raise")
+    # ISO dates (YYYY-MM-DD) are year-first; user-entered dates such as
+    # DD-MM-YYYY remain day-first. This avoids pandas' dayfirst warning.
+    if isinstance(value, str) and len(value.strip()) >= 10 and value.strip()[:4].isdigit() and value.strip()[4:5] == "-":
+        parsed = pd.to_datetime(value, dayfirst=False, errors="raise")
+    else:
+        parsed = pd.to_datetime(value, dayfirst=True, errors="raise")
     if parsed.tzinfo is None:
         result = parsed.to_pydatetime().replace(tzinfo=IST)
     else:
