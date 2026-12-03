@@ -1,10 +1,11 @@
 """NSE charting intraday OHLCV downloader with a separate SQLite cache.
 
-Historical intervals are requested in minutes: 1, 5, 15 and 60.
+Historical intervals are requested in seconds: 60, 300, 900 and 3600.
 This module does not modify the daily candles/coverage cache.
 """
 from __future__ import annotations
 
+import base64
 import json
 import sqlite3
 import time
@@ -12,14 +13,11 @@ from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import pandas as pd
-import requests
+from curl_cffi import requests
 
 IST = ZoneInfo("Asia/Kolkata")
-CHART_BASES = (
-    "https://charting.nseindia.in",
-    "https://charting.nseindia.com",
-)
-INTERVALS = {"1m": 1, "5m": 5, "15m": 15, "1h": 60}
+CHART_BASE = "https://charting.nseindia.in"
+INTERVALS = {"1m": 60, "5m": 300, "15m": 900, "1h": 3600}
 COLUMNS = ["symbol", "interval", "date", "open", "high", "low", "close", "volume"]
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36",
@@ -87,7 +85,7 @@ def _missing_ranges(con, symbol, interval, start_ts, end_ts):
     return [(a, b) for a, b in missing if a <= b]
 
 
-def _normalise_payload(payload, symbol, interval):
+def _normalise_payload(payload, symbol, interval, start_ts=None, end_ts=None):
     if isinstance(payload, dict):
         rows = payload.get("data", [])
         if isinstance(rows, dict):
@@ -118,6 +116,10 @@ def _normalise_payload(payload, symbol, interval):
             stamp = float(stamp)
             if stamp > 10_000_000_000:
                 stamp /= 1000.0
+            if start_ts is not None and stamp < start_ts:
+                continue
+            if end_ts is not None and stamp > end_ts:
+                continue
             dt = datetime.fromtimestamp(stamp, tz=timezone.utc).astimezone(IST)
             records.append({
                 "symbol": symbol,
@@ -164,11 +166,15 @@ def _fetch_symbol_info(session, symbol, segment, base):
 
 
 def _fetch_candles(session, base, info, interval, start_ts, end_ts):
+    # NSE charting requires a Base64 token containing the scripcode and today's date.
+    token_text = f"{info['scripcode']}-{datetime.now(IST).strftime('%d%m%Y')}"
+    token = base64.b64encode(token_text.encode("utf-8")).decode("ascii")
     response = session.get(
         base + "/v1/charts/symbolHistoricalData",
         params={
-            "token": str(info["scripcode"]),
-            "fromDate": int(start_ts),
+            "token": token,
+            # The charting endpoint expects zero here; filter the returned rows locally.
+            "fromDate": 0,
             "toDate": int(end_ts),
             "symbol": info["symbol"],
             "symbolType": info["type"],
@@ -181,7 +187,9 @@ def _fetch_candles(session, base, info, interval, start_ts, end_ts):
     payload = response.json()
     if isinstance(payload, dict) and payload.get("status") is False:
         raise ValueError(f"NSE chart API rejected {info['symbol']} {interval}: {payload}")
-    return _normalise_payload(payload, str(info["symbol"]), interval)
+    return _normalise_payload(
+        payload, str(info["symbol"]), interval, start_ts=start_ts, end_ts=end_ts
+    )
 
 
 def download_intraday_historical(
@@ -226,22 +234,17 @@ def download_intraday_historical(
         raise ValueError("start must be earlier than end")
     start_ts, end_ts = int(start_dt.timestamp()), int(end_dt.timestamp())
 
-    session = requests.Session()
+    session = requests.Session(impersonate="chrome120")
     session.headers.update(HEADERS)
-    last_error = None
-    selected_base = None
-    for base in CHART_BASES:
-        try:
-            chart_home = session.get(base + "/", timeout=15)
-            chart_home.raise_for_status()
-            # Warm up the NSE main site as well; some deployments set cookies there.
-            session.get("https://www.nseindia.com", timeout=15)
-            selected_base = base
-            break
-        except requests.RequestException as exc:
-            last_error = exc
-    if selected_base is None:
-        raise ConnectionError(f"Could not reach NSE charting site: {last_error}")
+    try:
+        # Match the browser request sequence that was verified against NSE.
+        session.get("https://www.nseindia.com", timeout=20)
+        chart_home = session.get(CHART_BASE + "/", timeout=20)
+        chart_home.raise_for_status()
+    except Exception as exc:
+        session.close()
+        raise ConnectionError(f"Could not initialise NSE charting session: {exc}") from exc
+    selected_base = CHART_BASE
 
     con = _cache_connect(cache_path) if use_cache else None
     output = []
