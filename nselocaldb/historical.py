@@ -840,31 +840,32 @@ async def download_market_historical(
         connection.commit()
 
         # The stock source has changed from NSE's CSV endpoint to the
-        # NSE Charting API. Invalidate old stock coverage once so the new
-        # source refreshes stock candles; preserve index coverage and all
-        # cached candle rows until they are replaced by fresh data.
+        # NSE Charting API. Invalidate old stock coverage once per symbol,
+        # including symbols first requested in a later run. Preserve index
+        # coverage and existing candle rows until fresh data replaces them.
         source_version = "nse_charting_daily_v1"
-        version_row = connection.execute(
-            "SELECT value FROM cache_meta WHERE key = 'stock_history_source'"
-        ).fetchone()
+        from .symbols import symbols as symbol_catalog
+        known_indices = set(
+            symbol_catalog.indices().get("symbol", pd.Series(dtype=str))
+            .dropna().astype(str).str.strip()
+        )
 
-        if not version_row or version_row[0] != source_version:
-            from .symbols import symbols as symbol_catalog
-            known_indices = set(
-                symbol_catalog.indices().get("symbol", pd.Series(dtype=str))
-                .dropna().astype(str).str.strip()
-            )
-            for item in items:
-                if item not in known_indices:
-                    connection.execute(
-                        "DELETE FROM coverage WHERE item = ?", (item,)
-                    )
-            connection.execute(
-                """INSERT OR REPLACE INTO cache_meta (key, value)
-                   VALUES ('stock_history_source', ?)""",
-                (source_version,)
-            )
-            connection.commit()
+        for item in items:
+            if item in known_indices:
+                continue
+            meta_key = "stock_history_source:" + item
+            version_row = connection.execute(
+                "SELECT value FROM cache_meta WHERE key = ?", (meta_key,)
+            ).fetchone()
+            if not version_row or version_row[0] != source_version:
+                connection.execute(
+                    "DELETE FROM coverage WHERE item = ?", (item,)
+                )
+                connection.execute(
+                    "INSERT OR REPLACE INTO cache_meta (key, value) VALUES (?, ?)",
+                    (meta_key, source_version)
+                )
+        connection.commit()
 
         # Group symbols that have the same missing date range. This allows
         # one shared batch call to download several symbols concurrently,
