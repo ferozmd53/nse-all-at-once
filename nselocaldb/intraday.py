@@ -166,31 +166,59 @@ def _fetch_symbol_info(session, symbol, segment, base):
 
 
 def _fetch_candles(session, base, info, interval, start_ts, end_ts):
-    # NSE charting requires a Base64 token containing the scripcode and today's date.
+    # NSE sometimes responds with HTTP 200 but an empty data list.
+    # Retry the exact browser-verified request after refreshing charting cookies.
     token_text = f"{info['scripcode']}-{datetime.now(IST).strftime('%d%m%Y')}"
     token = base64.b64encode(token_text.encode("utf-8")).decode("ascii")
-    response = session.get(
-        base + "/v1/charts/symbolHistoricalData",
-        params={
-            "token": token,
-            # The charting endpoint expects zero here; filter the returned rows locally.
-            "fromDate": 0,
-            "toDate": int(end_ts),
-            "symbol": info["symbol"],
-            "symbolType": info["type"],
-            "chartType": "I",
-            "timeInterval": INTERVALS[interval],
-        },
-        timeout=30,
-    )
-    response.raise_for_status()
-    payload = response.json()
-    if isinstance(payload, dict) and payload.get("status") is False:
-        raise ValueError(f"NSE chart API rejected {info['symbol']} {interval}: {payload}")
-    return _normalise_payload(
-        payload, str(info["symbol"]), interval, start_ts=start_ts, end_ts=end_ts
-    )
+    params = {
+        "token": token,
+        "fromDate": 0,
+        "toDate": int(end_ts),
+        "symbol": info["symbol"],
+        "symbolType": info["type"],
+        "chartType": "I",
+        "timeInterval": INTERVALS[interval],
+    }
 
+    last_error = None
+    for attempt in range(1, 6):
+        try:
+            response = session.get(
+                base + "/v1/charts/symbolHistoricalData",
+                params=params,
+                timeout=30,
+            )
+            response.raise_for_status()
+            payload = response.json()
+            if isinstance(payload, dict) and payload.get("status") is False:
+                raise ValueError(
+                    f"NSE chart API rejected {info['symbol']} {interval}: {payload}"
+                )
+
+            frame = _normalise_payload(
+                payload, str(info["symbol"]), interval,
+                start_ts=start_ts, end_ts=end_ts
+            )
+            if not frame.empty:
+                return frame
+
+            last_error = "NSE returned an empty candle list"
+        except Exception as exc:
+            last_error = str(exc)
+
+        if attempt < 5:
+            # Refresh the same browser-like session before the next attempt.
+            try:
+                session.get("https://www.nseindia.com", timeout=15)
+                home = session.get(base + "/", timeout=15)
+                home.raise_for_status()
+            except Exception:
+                pass
+            time.sleep(min(attempt * 2, 8))
+
+    raise RuntimeError(
+        f"{info['symbol']} {interval}: no candles after 5 attempts ({last_error})"
+    )
 
 def download_intraday_historical(
     items,
