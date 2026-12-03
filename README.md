@@ -46,21 +46,3 @@ else:
 ```
 
 
-
-```python
-import asyncio
-from nselocaldb import download_live_ohlcv
-
-live_df = asyncio.run(
-    download_live_ohlcv(
-        stock_symbols=["RELIANCE", "TCS", "HDFCBANK"],
-        index_names=["NIFTY 50", "NIFTY BANK"],
-        include_indices=True,
-        max_concurrent=8,
-        verbose=True
-    )
-)
-
-print(live_df)
-```
-
