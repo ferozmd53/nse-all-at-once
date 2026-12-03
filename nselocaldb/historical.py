@@ -650,6 +650,44 @@ def _cache_date(value):
     return parsed.strftime("%Y-%m-%d")
 
 
+def _validate_market_frame(df):
+    """Drop malformed OHLC rows and duplicate dates before caching/returning."""
+    if df is None or df.empty:
+        return pd.DataFrame() if df is None else df.copy(), {
+            "invalid_ohlc": 0, "duplicates": 0, "invalid_dates": 0
+        }
+    work = df.copy()
+    stats = {"invalid_ohlc": 0, "duplicates": 0, "invalid_dates": 0}
+    if "date" not in work.columns:
+        return pd.DataFrame(), stats
+    parsed = pd.to_datetime(work["date"], dayfirst=True, errors="coerce")
+    bad_dates = parsed.isna()
+    stats["invalid_dates"] = int(bad_dates.sum())
+    work = work.loc[~bad_dates].copy()
+    parsed = parsed.loc[~bad_dates]
+    work["_validation_date"] = parsed.dt.strftime("%Y-%m-%d")
+    required = ["open", "high", "low", "close"]
+    if all(column in work.columns for column in required):
+        values = work[required].apply(pd.to_numeric, errors="coerce")
+        valid = (
+            values.notna().all(axis=1)
+            & values["open"].gt(0)
+            & values["close"].gt(0)
+            & values["high"].ge(values[["open", "low", "close"]].max(axis=1))
+            & values["low"].le(values[["open", "high", "close"]].min(axis=1))
+        )
+        stats["invalid_ohlc"] = int((~valid).sum())
+        work = work.loc[valid].copy()
+    duplicate_key = ["_validation_date"]
+    if "symbol" in work.columns:
+        duplicate_key.insert(0, "symbol")
+    before = len(work)
+    work = work.drop_duplicates(subset=duplicate_key, keep="last")
+    stats["duplicates"] = before - len(work)
+    work = work.sort_values("_validation_date").drop(columns=["_validation_date"])
+    return work.reset_index(drop=True), stats
+
+
 def _cache_connect(cache_path):
     connection = sqlite3.connect(cache_path, timeout=30)
     connection.execute("""
@@ -674,6 +712,21 @@ def _cache_connect(cache_path):
             value TEXT NOT NULL
         )
     """)
+    # Repair old broad coverage entries from candles already stored. Keep all
+    # cached candle rows, but stop treating unreturned range edges as complete.
+    version = connection.execute(
+        "SELECT value FROM cache_meta WHERE key='coverage_span_v2'"
+    ).fetchone()
+    if not version:
+        connection.execute("DELETE FROM coverage")
+        connection.execute("""
+            INSERT OR IGNORE INTO coverage (item, start_date, end_date)
+            SELECT item, MIN(candle_date), MAX(candle_date)
+            FROM candles GROUP BY item
+        """)
+        connection.execute(
+            "INSERT OR REPLACE INTO cache_meta (key, value) VALUES ('coverage_span_v2', '1')"
+        )
     connection.commit()
     return connection
 
@@ -737,6 +790,14 @@ def _cache_read(connection, item, start_date, end_date):
 def _cache_write(connection, item, df, start_date, end_date):
     if df is None or df.empty or "date" not in df.columns:
         return False
+    df, _validation = _validate_market_frame(df)
+    if df.empty:
+        return False
+    returned_dates = pd.to_datetime(df["date"], dayfirst=True, errors="coerce").dropna()
+    if returned_dates.empty:
+        return False
+    actual_start = returned_dates.min().strftime("%Y-%m-%d")
+    actual_end = returned_dates.max().strftime("%Y-%m-%d")
 
     for _, row in df.iterrows():
         record = row.to_dict()
@@ -750,14 +811,14 @@ def _cache_write(connection, item, df, start_date, end_date):
             (item, candle_date, payload)
         )
 
-    # Mark only successful non-empty downloads as covered. Failed/empty
-    # requests remain eligible for retry on the next run.
+    # Cover only the date span actually returned by NSE. Truncated response
+    # edges remain uncovered and will be requested on a later run.
     connection.execute(
         """
         INSERT OR IGNORE INTO coverage (item, start_date, end_date)
         VALUES (?, ?, ?)
         """,
-        (item, start_date, end_date)
+        (item, actual_start, actual_end)
     )
     connection.commit()
     return True
@@ -890,10 +951,18 @@ async def download_market_historical(
 
             for item, fresh_df in zip(group_items, fresh_results):
                 if fresh_df is not None and not fresh_df.empty:
+                    clean_df, validation = _validate_market_frame(fresh_df)
+                    if verbose and any(validation.values()):
+                        print(
+                            f"{item}: data validation | "
+                            f"invalid OHLC: {validation['invalid_ohlc']} | "
+                            f"duplicate dates: {validation['duplicates']} | "
+                            f"invalid dates: {validation['invalid_dates']}"
+                        )
                     _cache_write(
                         connection,
                         item,
-                        fresh_df,
+                        clean_df,
                         _cache_date(missing_start),
                         _cache_date(missing_end)
                     )
@@ -905,15 +974,14 @@ async def download_market_historical(
             )
 
             if not cached.empty and "date" in cached.columns:
-                parsed = pd.to_datetime(
-                    cached["date"], dayfirst=True, errors="coerce"
-                )
-                cached = cached.loc[parsed.notna()].copy()
-                cached["_sort_date"] = parsed.loc[parsed.notna()]
-                cached = cached.sort_values("_sort_date")
-                cached = cached.drop(columns=["_sort_date"])
-                cached = cached.reset_index(drop=True)
-
+                cached, validation = _validate_market_frame(cached)
+                if verbose and any(validation.values()):
+                    print(
+                        f"{item}: cached-data validation | "
+                        f"invalid OHLC: {validation['invalid_ohlc']} | "
+                        f"duplicate dates: {validation['duplicates']} | "
+                        f"invalid dates: {validation['invalid_dates']}"
+                    )
             output.append(cached)
 
         return output
