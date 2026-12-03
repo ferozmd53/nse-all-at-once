@@ -1,6 +1,5 @@
 aiohttp
-pandas
-duckdb
-requests
-pyarrow
 curl_cffi
+numpy
+pandas
+requests
