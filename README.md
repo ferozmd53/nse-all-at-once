@@ -2,7 +2,7 @@
 
 A Python package to download NSE historical daily and intraday OHLCV data, cache candles locally in SQLite, and calculate daily technical indicators.
 
-## Installation
+## Quick Command Guide
 
 Run in Command Prompt:
 
