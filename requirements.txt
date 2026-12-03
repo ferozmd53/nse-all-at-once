@@ -3,3 +3,4 @@ pandas
 duckdb
 requests
 pyarrow
+curl_cffi
