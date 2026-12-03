@@ -64,29 +64,3 @@ live_df = asyncio.run(
 print(live_df)
 ```
 
-Stock rows use the same core column names and order as the historical DataFrame:
-`symbol`, `series`, `date`, `open`, `high`, `low`, `close`, `volume`, `value`,
-`deliverable`, `deliverable_percent`, `vwap`, and `trades`. The `close` field
-contains the current last traded price for this intraday snapshot, not a final
-end-of-day close. Additional columns contain `record_type`, status, and timestamps.
-Raw JSON payloads are not included in the returned DataFrame. Index rows use
-`series="INDEX"`; index `volume` and other stock-only fields remain blank.
-
-The function first tries NSE's bulk NIFTY 500 equity feed for requested stocks,
-then tries individual quote requests only for symbols missing from the bulk
-response. NSE may still reject quote requests with HTTP 403; rejected symbols
-are reported in the verbose output and are not fabricated.
-
-- `market_phase`: `PREOPEN`, `LIVE`, or `CLOSED` (the phase label only; no
-  pre-open auction values are fetched).
-- `data_status` identifies the quote snapshot type.
-- `market_data_time` is the source timestamp when NSE supplies one;
-  `retrieved_at` is the local fetch time.
-- During market hours, quote OHLCV fields are a current-day snapshot, not a
-  finalized daily candle. After close, use `download_market_historical()`
-  as the final historical source and compare on `symbol`, `series`, and
-  `date`.
-
-Snapshots are appended to the separate SQLite table
-`live_ohlcv_snapshots`. Historical `candles` and `coverage` tables are
-not read, modified, or invalidated by this function.
