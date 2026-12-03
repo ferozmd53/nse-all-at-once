@@ -266,6 +266,11 @@ class _DownloadProgress:
         self._window_closed = False
 
     def start(self):
+        # Print exactly once in IDLE or CMD; live updates stay in the dashboard.
+        print(
+            "NSE DATA DOWNLOADER STARTED - LIVE PROGRESS IN SEPARATE WINDOW",
+            flush=True,
+        )
         self._thread.start()
         # Let the dashboard open before the downloader starts its first request.
         self._ready.wait(timeout=3)
@@ -450,7 +455,7 @@ def download_intraday_historical(
         segment: "AUTO" (default in download_all_timeframes), "EQ" for equities or "IDX" for indices.
         cache_path: Separate intraday tables are stored in this SQLite file.
         use_cache: Read cached candles and request only uncovered time ranges.
-        verbose: Show a separate live-updating progress dashboard.
+        verbose: Print one startup message and show a separate live-updating progress dashboard.
 
     Returns:
         DataFrame columns: symbol, interval, date, open, high, low, close, volume.
