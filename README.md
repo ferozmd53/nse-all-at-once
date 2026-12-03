@@ -44,7 +44,7 @@ if data:
 else:
     print("No historical data returned.")
 df = download_intraday_historical(
-    items=["INDHOTEL", "RELIANCE"],
+    items=items,
     start="01-12-2026",
     intervals=["1m", "5m", "15m", "1h"],
     verbose=True
