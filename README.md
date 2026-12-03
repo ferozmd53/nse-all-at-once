@@ -87,3 +87,28 @@ Live tables are `live_candles` and `live_indicators`. SQLite WAL mode and
 indexed symbol/timeframe lookups are enabled. The updater uses polling, so
 refresh speed depends on the NSE response and the configured polling interval;
 SQLite makes local reads fast but cannot remove network latency.
+
+## Download all NSE timeframes in one call
+
+Use the same NSE Charting API downloader for intraday, daily and weekly candles.
+All selected intervals are returned in one DataFrame and use the SQLite candle cache.
+
+Supported intervals: `1m`, `5m`, `15m`, `1h`, `1d`, `1w`.
+
+```python
+from nselocaldb import download_all_timeframes
+
+df = download_all_timeframes(
+    items=["ACC", "HCLTECH", "PNB"],
+    start="01-01-1990",
+    end="03-12-2026",
+    intervals=["1m", "5m", "15m", "1h", "1d", "1w"],
+    cache_path="nse_history_cache.sqlite3",
+    verbose=True,
+)
+
+print(df.to_string(index=False))
+```
+
+Output columns: `symbol, interval, date, open, high, low, close, volume`.
+Intraday dates include IST time; daily and weekly dates contain only the trading date.
