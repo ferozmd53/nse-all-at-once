@@ -82,6 +82,28 @@ def _cache_connect(path):
             PRIMARY KEY(symbol, interval, start_time, end_time)
         )
     """)
+    con.execute("""
+        CREATE TABLE IF NOT EXISTS intraday_cache_meta (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        )
+    """)
+    # Rebuild legacy broad coverage from cached candle timestamps, preserving
+    # all candle rows while removing false coverage beyond returned data.
+    version = con.execute(
+        "SELECT value FROM intraday_cache_meta WHERE key='coverage_span_v2'"
+    ).fetchone()
+    if not version:
+        con.execute("DELETE FROM intraday_coverage")
+        con.execute("""
+            INSERT OR IGNORE INTO intraday_coverage
+                (symbol, interval, start_time, end_time)
+            SELECT symbol, interval, MIN(candle_time), MAX(candle_time)
+            FROM intraday_candles GROUP BY symbol, interval
+        """)
+        con.execute(
+            "INSERT OR REPLACE INTO intraday_cache_meta (key, value) VALUES ('coverage_span_v2', '1')"
+        )
     con.commit()
     return con
 
@@ -106,6 +128,47 @@ def _missing_ranges(con, symbol, interval, start_ts, end_ts):
     if cursor <= end_ts:
         missing.append((cursor, end_ts))
     return [(a, b) for a, b in missing if a <= b]
+
+
+def _validate_ohlcv(frame):
+    """Validate OHLCV rows, remove invalid candles/duplicates, and count gaps."""
+    if frame is None or frame.empty:
+        return pd.DataFrame(columns=COLUMNS), {
+            "invalid_ohlc": 0, "duplicates": 0, "missing_gaps": 0
+        }
+    work = frame.copy()
+    stats = {"invalid_ohlc": 0, "duplicates": 0, "missing_gaps": 0}
+    required = ["open", "high", "low", "close", "volume"]
+    for column in required:
+        if column not in work.columns:
+            work[column] = pd.NA
+    values = work[required].apply(pd.to_numeric, errors="coerce")
+    valid = (
+        values.notna().all(axis=1)
+        & values["open"].gt(0)
+        & values["close"].gt(0)
+        & values["high"].ge(values[["open", "low", "close"]].max(axis=1))
+        & values["low"].le(values[["open", "high", "close"]].min(axis=1))
+        & values["volume"].ge(0)
+    )
+    stats["invalid_ohlc"] = int((~valid).sum())
+    work = work.loc[valid].copy()
+    keys = [column for column in ("symbol", "interval", "date") if column in work.columns]
+    before = len(work)
+    if keys:
+        work = work.drop_duplicates(subset=keys, keep="last")
+    stats["duplicates"] = before - len(work)
+    intraday = work[work["interval"].isin(("1m", "5m", "15m", "1h"))].copy()
+    if not intraday.empty:
+        intraday["_dt"] = pd.to_datetime(intraday["date"], errors="coerce")
+        expected = {"1m": 60, "5m": 300, "15m": 900, "1h": 3600}
+        for interval, group in intraday.dropna(subset=["_dt"]).groupby("interval"):
+            for _, day_group in group.groupby(group["_dt"].dt.date):
+                gaps = day_group["_dt"].sort_values().diff().dt.total_seconds().dropna()
+                stats["missing_gaps"] += int((gaps > expected[interval] * 1.5).sum())
+    sort_columns = [column for column in ("symbol", "interval", "date") if column in work.columns]
+    work = work.sort_values(sort_columns)
+    return work[COLUMNS].reset_index(drop=True), stats
 
 
 def _normalise_payload(payload, symbol, interval, start_ts=None, end_ts=None):
@@ -164,7 +227,6 @@ def _normalise_payload(payload, symbol, interval, start_ts=None, end_ts=None):
     if not records:
         return pd.DataFrame(columns=COLUMNS)
     frame = pd.DataFrame(records)
-    frame = frame.drop_duplicates(subset=["_timestamp"], keep="last")
     frame = frame.sort_values("_timestamp").drop(columns=["_timestamp"])
     return frame[COLUMNS].reset_index(drop=True)
 
@@ -536,6 +598,16 @@ def download_intraday_historical(
                         )
                         if not fresh.empty:
                             frames.append(fresh)
+                            fresh, validation = _validate_ohlcv(fresh)
+                            if verbose and any(validation.values()):
+                                print(
+                                    f"{actual_symbol} {interval} validation | "
+                                    f"invalid OHLC: {validation['invalid_ohlc']} | "
+                                    f"duplicates: {validation['duplicates']} | "
+                                    f"missing intraday gaps: {validation['missing_gaps']}"
+                                )
+                            if fresh.empty:
+                                continue
                             if con:
                                 for row in fresh.to_dict("records"):
                                     dt = _as_ist(row["date"])
@@ -546,11 +618,20 @@ def download_intraday_historical(
                                         (actual_symbol, interval, int(dt.timestamp()),
                                          json.dumps(row, ensure_ascii=False)),
                                     )
+                                actual_start = min(
+                                    int(_as_ist(row["date"]).timestamp())
+                                    for row in fresh.to_dict("records")
+                                )
+                                actual_end = max(
+                                    int(_as_ist(row["date"]).timestamp())
+                                    for row in fresh.to_dict("records")
+                                )
+                                # Record observed candle boundaries only.
                                 con.execute(
                                     """INSERT OR IGNORE INTO intraday_coverage
                                        (symbol, interval, start_time, end_time)
                                        VALUES (?, ?, ?, ?)""",
-                                    (actual_symbol, interval, range_start, range_end),
+                                    (actual_symbol, interval, actual_start, actual_end),
                                 )
                                 con.commit()
                     except Exception:
@@ -589,7 +670,14 @@ def download_intraday_historical(
     if not output:
         return pd.DataFrame(columns=COLUMNS)
     result = pd.concat(output, ignore_index=True)
-    result = result.drop_duplicates(subset=["symbol", "interval", "date"], keep="last")
+    result, validation = _validate_ohlcv(result)
+    if verbose and any(validation.values()):
+        print(
+            "FINAL DATA VALIDATION | "
+            f"invalid OHLC: {validation['invalid_ohlc']} | "
+            f"duplicates: {validation['duplicates']} | "
+            f"missing intraday gaps: {validation['missing_gaps']}"
+        )
     # ISO date strings sort chronologically for both date-only and intraday rows.
     result = result.sort_values(["symbol", "interval", "date"])
     return result.reset_index(drop=True)
