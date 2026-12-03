@@ -13,6 +13,8 @@ from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import pandas as pd
+
+from .indicators import add_all_timeframe_indicators
 from curl_cffi import requests
 
 IST = ZoneInfo("Asia/Kolkata")
@@ -392,6 +394,8 @@ def download_all_timeframes(
     cache_path="nse_history_cache.sqlite3",
     use_cache=True,
     verbose=False,
+    include_indicators=True,
+    indicator_options=None,
 ):
     """Download all requested NSE timeframes in one call.
 
@@ -400,8 +404,11 @@ def download_all_timeframes(
 
     Daily and weekly rows contain date only; intraday rows contain IST time.
     The same SQLite candle cache is used for all six supported intervals.
+    By default, the existing NWE and Constant Mirror indicators are calculated
+    independently for every symbol and timeframe. Set include_indicators=False
+    to return raw OHLCV only. indicator_options can override existing defaults.
     """
-    return download_intraday_historical(
+    result = download_intraday_historical(
         items=items,
         start=start,
         end=end,
@@ -411,3 +418,8 @@ def download_all_timeframes(
         use_cache=use_cache,
         verbose=verbose,
     )
+    if include_indicators and not result.empty:
+        result = add_all_timeframe_indicators(
+            result, **(indicator_options or {})
+        )
+    return result
