@@ -1,0 +1,314 @@
+"""NSE charting intraday OHLCV downloader with a separate SQLite cache.
+
+Historical intervals are requested in minutes: 1, 5, 15 and 60.
+This module does not modify the daily candles/coverage cache.
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+import time
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+import pandas as pd
+import requests
+
+IST = ZoneInfo("Asia/Kolkata")
+CHART_BASES = (
+    "https://charting.nseindia.in",
+    "https://charting.nseindia.com",
+)
+INTERVALS = {"1m": 1, "5m": 5, "15m": 15, "1h": 60}
+COLUMNS = ["symbol", "interval", "date", "open", "high", "low", "close", "volume"]
+HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36",
+    "Accept": "application/json, text/plain, */*",
+    "Accept-Language": "en-US,en;q=0.9",
+    "Origin": "https://charting.nseindia.in",
+    "Referer": "https://charting.nseindia.in/",
+}
+
+
+def _as_ist(value, default=None):
+    if value is None:
+        return default
+    if isinstance(value, (int, float)):
+        return datetime.fromtimestamp(value, tz=timezone.utc).astimezone(IST)
+    parsed = pd.to_datetime(value, dayfirst=True, errors="raise")
+    if parsed.tzinfo is None:
+        return parsed.to_pydatetime().replace(tzinfo=IST)
+    return parsed.to_pydatetime().astimezone(IST)
+
+
+def _cache_connect(path):
+    con = sqlite3.connect(path, timeout=30)
+    con.execute("""
+        CREATE TABLE IF NOT EXISTS intraday_candles (
+            symbol TEXT NOT NULL,
+            interval TEXT NOT NULL,
+            candle_time INTEGER NOT NULL,
+            payload TEXT NOT NULL,
+            PRIMARY KEY(symbol, interval, candle_time)
+        )
+    """)
+    con.execute("""
+        CREATE TABLE IF NOT EXISTS intraday_coverage (
+            symbol TEXT NOT NULL,
+            interval TEXT NOT NULL,
+            start_time INTEGER NOT NULL,
+            end_time INTEGER NOT NULL,
+            PRIMARY KEY(symbol, interval, start_time, end_time)
+        )
+    """)
+    con.commit()
+    return con
+
+
+def _missing_ranges(con, symbol, interval, start_ts, end_ts):
+    rows = con.execute(
+        """SELECT start_time, end_time FROM intraday_coverage
+           WHERE symbol=? AND interval=? AND end_time>=? AND start_time<=?
+           ORDER BY start_time""",
+        (symbol, interval, start_ts, end_ts),
+    ).fetchall()
+    cursor = start_ts
+    missing = []
+    for a, b in rows:
+        if b < cursor:
+            continue
+        if a > cursor:
+            missing.append((cursor, min(end_ts, a - 1)))
+        cursor = max(cursor, b + 1)
+        if cursor > end_ts:
+            break
+    if cursor <= end_ts:
+        missing.append((cursor, end_ts))
+    return [(a, b) for a, b in missing if a <= b]
+
+
+def _normalise_payload(payload, symbol, interval):
+    if isinstance(payload, dict):
+        rows = payload.get("data", [])
+        if isinstance(rows, dict):
+            rows = rows.get("data", rows.get("candles", []))
+    else:
+        rows = payload
+    if not isinstance(rows, list):
+        return pd.DataFrame(columns=COLUMNS)
+
+    records = []
+    for row in rows:
+        try:
+            if isinstance(row, dict):
+                lower = {str(k).lower(): v for k, v in row.items()}
+                stamp = next((lower[k] for k in ("date", "datetime", "time", "timestamp", "t") if k in lower), None)
+                o = next((lower[k] for k in ("open", "o") if k in lower), None)
+                h = next((lower[k] for k in ("high", "h") if k in lower), None)
+                l = next((lower[k] for k in ("low", "l") if k in lower), None)
+                c = next((lower[k] for k in ("close", "c") if k in lower), None)
+                v = next((lower[k] for k in ("volume", "vol", "v") if k in lower), 0)
+            elif isinstance(row, (list, tuple)) and len(row) >= 6:
+                stamp, o, h, l, c, v = row[:6]
+            else:
+                continue
+
+            if stamp is None:
+                continue
+            stamp = float(stamp)
+            if stamp > 10_000_000_000:
+                stamp /= 1000.0
+            dt = datetime.fromtimestamp(stamp, tz=timezone.utc).astimezone(IST)
+            records.append({
+                "symbol": symbol,
+                "interval": interval,
+                "date": dt.strftime("%Y-%m-%d %H:%M:%S"),
+                "open": float(o),
+                "high": float(h),
+                "low": float(l),
+                "close": float(c),
+                "volume": int(float(v or 0)),
+                "_timestamp": int(stamp),
+            })
+        except (TypeError, ValueError, OverflowError):
+            continue
+
+    if not records:
+        return pd.DataFrame(columns=COLUMNS)
+    frame = pd.DataFrame(records)
+    frame = frame.drop_duplicates(subset=["_timestamp"], keep="last")
+    frame = frame.sort_values("_timestamp").drop(columns=["_timestamp"])
+    return frame[COLUMNS].reset_index(drop=True)
+
+
+def _fetch_symbol_info(session, symbol, segment, base):
+    response = session.get(
+        base + "/v1/exchanges/symbolsDynamic",
+        params={"symbol": symbol, "segment": segment},
+        timeout=20,
+    )
+    response.raise_for_status()
+    result = response.json()
+    if not result.get("status") or not result.get("data"):
+        raise ValueError(f"NSE chart symbol search returned no result for {symbol}")
+    matches = result["data"]
+    wanted = symbol.upper()
+    exact = [x for x in matches if str(x.get("symbol", "")).upper() == wanted]
+    if not exact and segment.upper() == "EQ":
+        exact = [x for x in matches if str(x.get("symbol", "")).upper() == wanted + "-EQ"]
+    info = (exact or matches)[0]
+    for key in ("symbol", "scripcode", "type"):
+        if key not in info:
+            raise ValueError(f"NSE symbol search response is missing {key} for {symbol}")
+    return info
+
+
+def _fetch_candles(session, base, info, interval, start_ts, end_ts):
+    response = session.get(
+        base + "/v1/charts/symbolHistoricalData",
+        params={
+            "token": str(info["scripcode"]),
+            "fromDate": int(start_ts),
+            "toDate": int(end_ts),
+            "symbol": info["symbol"],
+            "symbolType": info["type"],
+            "chartType": "I",
+            "timeInterval": INTERVALS[interval],
+        },
+        timeout=30,
+    )
+    response.raise_for_status()
+    payload = response.json()
+    if isinstance(payload, dict) and payload.get("status") is False:
+        raise ValueError(f"NSE chart API rejected {info['symbol']} {interval}: {payload}")
+    return _normalise_payload(payload, str(info["symbol"]), interval)
+
+
+def download_intraday_historical(
+    items,
+    start=None,
+    end=None,
+    intervals=("1m", "5m", "15m", "1h"),
+    segment="EQ",
+    cache_path="nse_history_cache.sqlite3",
+    use_cache=True,
+    verbose=False,
+):
+    """Download NSE charting intraday candles and return one clean DataFrame.
+
+    Args:
+        items: One NSE symbol or a list, e.g. "INDHOTEL" or ["INDHOTEL", "RELIANCE"].
+        start/end: Date or datetime strings; naive values are interpreted as IST.
+                   Defaults are the previous 5 trading-calendar days through now.
+        intervals: Any combination of "1m", "5m", "15m", "1h".
+        segment: "EQ" for equities or "IDX" for indices.
+        cache_path: Separate intraday tables are stored in this SQLite file.
+        use_cache: Read cached candles and request only uncovered time ranges.
+        verbose: Print per-symbol/interval status.
+
+    Returns:
+        DataFrame columns: symbol, interval, date, open, high, low, close, volume.
+    """
+    if isinstance(items, str):
+        items = [items]
+    items = list(dict.fromkeys(str(x).strip() for x in items if str(x).strip()))
+    intervals = list(dict.fromkeys(intervals))
+    invalid = [x for x in intervals if x not in INTERVALS]
+    if invalid:
+        raise ValueError("Unsupported intervals: " + ", ".join(invalid))
+    if not items or not intervals:
+        return pd.DataFrame(columns=COLUMNS)
+
+    now = datetime.now(IST)
+    end_dt = _as_ist(end, now)
+    start_dt = _as_ist(start, end_dt - timedelta(days=5))
+    if start_dt >= end_dt:
+        raise ValueError("start must be earlier than end")
+    start_ts, end_ts = int(start_dt.timestamp()), int(end_dt.timestamp())
+
+    session = requests.Session()
+    session.headers.update(HEADERS)
+    last_error = None
+    selected_base = None
+    for base in CHART_BASES:
+        try:
+            session.get(base + "/", timeout=15)
+            # Warm up the NSE main site as well; some deployments set cookies there.
+            session.get("https://www.nseindia.com", timeout=15)
+            selected_base = base
+            break
+        except requests.RequestException as exc:
+            last_error = exc
+    if selected_base is None:
+        raise ConnectionError(f"Could not reach NSE charting site: {last_error}")
+
+    con = _cache_connect(cache_path) if use_cache else None
+    output = []
+    try:
+        for requested_symbol in items:
+            try:
+                info = _fetch_symbol_info(session, requested_symbol, segment, selected_base)
+                actual_symbol = str(info["symbol"])
+            except Exception as exc:
+                if verbose:
+                    print(f"{requested_symbol}: symbol lookup failed: {exc}")
+                continue
+
+            for interval in intervals:
+                frames = []
+                ranges = _missing_ranges(con, actual_symbol, interval, start_ts, end_ts) if con else [(start_ts, end_ts)]
+                for range_start, range_end in ranges:
+                    try:
+                        fresh = _fetch_candles(
+                            session, selected_base, info, interval, range_start, range_end
+                        )
+                        if not fresh.empty:
+                            frames.append(fresh)
+                            if con:
+                                for row in fresh.to_dict("records"):
+                                    dt = _as_ist(row["date"])
+                                    con.execute(
+                                        """INSERT OR REPLACE INTO intraday_candles
+                                           (symbol, interval, candle_time, payload)
+                                           VALUES (?, ?, ?, ?)""",
+                                        (actual_symbol, interval, int(dt.timestamp()),
+                                         json.dumps(row, ensure_ascii=False)),
+                                    )
+                                con.execute(
+                                    """INSERT OR IGNORE INTO intraday_coverage
+                                       (symbol, interval, start_time, end_time)
+                                       VALUES (?, ?, ?, ?)""",
+                                    (actual_symbol, interval, range_start, range_end),
+                                )
+                                con.commit()
+                        if verbose:
+                            print(f"{actual_symbol} {interval}: downloaded {len(fresh)} candles")
+                    except Exception as exc:
+                        if verbose:
+                            print(f"{actual_symbol} {interval}: download failed: {exc}")
+
+                if con:
+                    cached_rows = con.execute(
+                        """SELECT payload FROM intraday_candles
+                           WHERE symbol=? AND interval=? AND candle_time>=? AND candle_time<=?
+                           ORDER BY candle_time""",
+                        (actual_symbol, interval, start_ts, end_ts),
+                    ).fetchall()
+                    if cached_rows:
+                        frames.append(pd.DataFrame([json.loads(x[0]) for x in cached_rows]))
+                if frames:
+                    merged = pd.concat(frames, ignore_index=True)
+                    merged = merged.drop_duplicates(subset=["symbol", "interval", "date"], keep="last")
+                    output.append(merged[COLUMNS])
+    finally:
+        if con:
+            con.close()
+        session.close()
+
+    if not output:
+        return pd.DataFrame(columns=COLUMNS)
+    result = pd.concat(output, ignore_index=True)
+    result = result.drop_duplicates(subset=["symbol", "interval", "date"], keep="last")
+    result["_sort"] = pd.to_datetime(result["date"], errors="coerce")
+    result = result.sort_values(["symbol", "interval", "_sort"]).drop(columns="_sort")
+    return result.reset_index(drop=True)
