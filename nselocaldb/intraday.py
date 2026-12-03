@@ -8,6 +8,8 @@ from __future__ import annotations
 import base64
 import json
 import sqlite3
+import sys
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -245,6 +247,71 @@ def _fetch_candles(session, base, info, interval, start_ts, end_ts):
         f"{info['symbol']} {interval}: no candles after 5 attempts ({last_error})"
     )
 
+class _DownloadProgress:
+    """Render one live-updating terminal line without scrolling logs."""
+
+    _SPINNER = ("|", "/", "-", "\\")
+
+    def __init__(self, total):
+        self.total = total
+        self.completed = 0
+        self.candles = 0
+        self.failures = 0
+        self.current = "Starting"
+        self.started = time.monotonic()
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+
+    def start(self):
+        self._thread.start()
+
+    def update(self, current=None, completed=0, candles=0, failures=0):
+        with self._lock:
+            if current is not None:
+                self.current = str(current)
+            self.completed += completed
+            self.candles += candles
+            self.failures += failures
+
+    def _render(self, final=False, success=True):
+        with self._lock:
+            completed = self.completed
+            candles = self.candles
+            failures = self.failures
+            current = self.current
+
+        elapsed = int(time.monotonic() - self.started)
+        clock = f"{elapsed // 3600:02d}:{(elapsed % 3600) // 60:02d}:{elapsed % 60:02d}"
+        if final:
+            line = (
+                f"NSE DOWNLOADER  {'✓ COMPLETED' if success else '! STOPPED'}"
+                f" | {completed}/{self.total} tasks | {candles:,} candles"
+                f" | {clock} | errors: {failures}"
+            )
+        else:
+            spinner = self._SPINNER[int(time.monotonic() * 4) % len(self._SPINNER)]
+            line = (
+                f"NSE DOWNLOADER  {spinner}  {clock}"
+                f" | {completed}/{self.total} tasks"
+                f" | {candles:,} candles | {current} | errors: {failures}"
+            )
+        sys.stdout.write("\r" + line + " " * 20)
+        sys.stdout.flush()
+
+    def _run(self):
+        self._render()
+        while not self._stop.wait(0.5):
+            self._render()
+
+    def finish(self, success=True):
+        self._stop.set()
+        self._thread.join()
+        self._render(final=True, success=success)
+        sys.stdout.write("\n")
+        sys.stdout.flush()
+
+
 def download_intraday_historical(
     items,
     start=None,
@@ -267,7 +334,7 @@ def download_intraday_historical(
         segment: "AUTO" (default in download_all_timeframes), "EQ" for equities or "IDX" for indices.
         cache_path: Separate intraday tables are stored in this SQLite file.
         use_cache: Read cached candles and request only uncovered time ranges.
-        verbose: Print per-symbol/interval status.
+        verbose: Show one live-updating progress line (no scrolling logs).
 
     Returns:
         DataFrame columns: symbol, interval, date, open, high, low, close, volume.
@@ -306,8 +373,14 @@ def download_intraday_historical(
 
     con = _cache_connect(cache_path) if use_cache else None
     output = []
+    progress = _DownloadProgress(len(items) * len(intervals)) if verbose else None
+    if progress:
+        progress.start()
+    completed_normally = False
     try:
         for requested_symbol in items:
+            if progress:
+                progress.update(current=f"{requested_symbol} symbol lookup")
             info = None
             lookup_error = None
             segments = ("EQ", "IDX") if str(segment).upper() == "AUTO" else (str(segment).upper(),)
@@ -320,12 +393,19 @@ def download_intraday_historical(
                 except Exception as exc:
                     lookup_error = exc
             if info is None:
-                if verbose:
-                    print(f"{requested_symbol}: symbol lookup failed: {lookup_error}")
+                if progress:
+                    progress.update(
+                        current=f"{requested_symbol} lookup failed",
+                        completed=len(intervals),
+                        failures=len(intervals),
+                    )
                 continue
             actual_symbol = str(info["symbol"])
 
             for interval in intervals:
+                if progress:
+                    progress.update(current=f"{actual_symbol} {interval}")
+                interval_failed = False
                 frames = []
                 ranges = _missing_ranges(con, actual_symbol, interval, start_ts, end_ts) if con else [(start_ts, end_ts)]
                 for range_start, range_end in ranges:
@@ -352,11 +432,8 @@ def download_intraday_historical(
                                     (actual_symbol, interval, range_start, range_end),
                                 )
                                 con.commit()
-                        if verbose:
-                            print(f"{actual_symbol} {interval}: downloaded {len(fresh)} candles")
-                    except Exception as exc:
-                        if verbose:
-                            print(f"{actual_symbol} {interval}: download failed: {exc}")
+                    except Exception:
+                        interval_failed = True
 
                 if con:
                     cached_rows = con.execute(
@@ -367,14 +444,26 @@ def download_intraday_historical(
                     ).fetchall()
                     if cached_rows:
                         frames.append(pd.DataFrame([json.loads(x[0]) for x in cached_rows]))
+                candle_count = 0
                 if frames:
                     merged = pd.concat(frames, ignore_index=True)
                     merged = merged.drop_duplicates(subset=["symbol", "interval", "date"], keep="last")
                     output.append(merged[COLUMNS])
+                    candle_count = len(merged)
+                if progress:
+                    progress.update(
+                        current=f"{actual_symbol} {interval}",
+                        completed=1,
+                        candles=candle_count,
+                        failures=int(interval_failed),
+                    )
+        completed_normally = True
     finally:
         if con:
             con.close()
         session.close()
+        if progress:
+            progress.finish(success=completed_normally)
 
     if not output:
         return pd.DataFrame(columns=COLUMNS)
