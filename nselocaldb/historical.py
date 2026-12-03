@@ -3,8 +3,12 @@ import aiohttp
 import pandas as pd
 import sqlite3
 import json
-from io import StringIO
-from datetime import datetime, timedelta
+import base64
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+from curl_cffi import requests as chart_requests
 
 pd.set_option('display.max_rows', None)
 pd.set_option('display.max_columns', None)
@@ -17,200 +21,247 @@ HEADERS = {
     "accept": "application/json,text/plain,*/*"
 }
 
-async def fetch_symbol_csv(session, symbol, start, end):
-    """Fetch historical data for a single symbol using CSV endpoint"""
-    url = "https://www.nseindia.com/api/historicalOR/generateSecurityWiseHistoricalData"
-    params = {
-        "from": start,
-        "to": end,
-        "symbol": symbol,
-        "type": "priceVolumeDeliverable",
-        "series": "ALL",
-        "csv": "true"
-    }
+CHART_BASE = "https://charting.nseindia.in"
+CHART_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36",
+    "Accept": "application/json, text/plain, */*",
+    "Accept-Language": "en-US,en;q=0.9",
+    "Origin": CHART_BASE,
+    "Referer": CHART_BASE + "/",
+}
+IST = ZoneInfo("Asia/Kolkata")
+STOCK_COLUMNS = [
+    "symbol", "series", "date", "open", "high", "low", "close",
+    "ltp", "prev_close", "volume", "value", "deliverable",
+    "deliverable_percent", "vwap", "trades"
+]
+
+
+def _charting_timestamp(value):
+    """Convert an NSE Charting API timestamp (seconds or milliseconds) to IST."""
+    stamp = float(value)
+    if stamp > 10_000_000_000:
+        stamp /= 1000.0
+    return datetime.fromtimestamp(stamp, tz=timezone.utc).astimezone(IST)
+
+
+def _charting_symbol_info(session, symbol):
+    """Resolve a stock symbol to the NSE Charting API symbol and scrip code."""
+    response = session.get(
+        CHART_BASE + "/v1/exchanges/symbolsDynamic",
+        params={"symbol": symbol, "segment": "EQ"},
+        timeout=25,
+    )
+    response.raise_for_status()
+    payload = response.json()
+
+    if not isinstance(payload, dict) or not payload.get("data"):
+        raise ValueError(f"NSE Charting symbol lookup returned no result for {symbol}")
+
+    matches = payload["data"]
+    wanted = str(symbol).upper()
+    exact = [
+        item for item in matches
+        if str(item.get("symbol", "")).upper() == wanted
+    ]
+    if not exact and not wanted.endswith("-EQ"):
+        exact = [
+            item for item in matches
+            if str(item.get("symbol", "")).upper() == wanted + "-EQ"
+        ]
+
+    info = (exact or matches)[0]
+    for key in ("symbol", "scripcode", "type"):
+        if key not in info:
+            raise ValueError(f"NSE symbol response missing {key} for {symbol}")
+    return info
+
+
+def _charting_rows(payload):
+    """Extract candle rows from the NSE Charting API response."""
+    if isinstance(payload, dict):
+        if payload.get("status") is False:
+            raise ValueError(f"NSE Charting API error: {payload}")
+        rows = payload.get("data", payload.get("candles", []))
+        if isinstance(rows, dict):
+            rows = rows.get("data", rows.get("candles", []))
+    else:
+        rows = payload
+
+    if not isinstance(rows, list):
+        raise ValueError("Unexpected NSE Charting candle response format")
+    return rows
+
+
+def _charting_stock_frame(payload, requested_symbol, start_dt, end_dt):
+    """Convert NSE Charting daily candles to the package's existing stock schema."""
+    records = []
+
+    for row in _charting_rows(payload):
+        try:
+            if isinstance(row, dict):
+                values = {str(key).lower(): value for key, value in row.items()}
+                stamp = next(
+                    (values[key] for key in ("time", "timestamp", "date", "datetime", "t") if key in values),
+                    None,
+                )
+                open_value = next((values[key] for key in ("open", "o") if key in values), None)
+                high_value = next((values[key] for key in ("high", "h") if key in values), None)
+                low_value = next((values[key] for key in ("low", "l") if key in values), None)
+                close_value = next((values[key] for key in ("close", "c") if key in values), None)
+                volume_value = next((values[key] for key in ("volume", "vol", "v") if key in values), 0)
+            elif isinstance(row, (list, tuple)) and len(row) >= 6:
+                stamp, open_value, high_value, low_value, close_value, volume_value = row[:6]
+            else:
+                continue
+
+            if stamp is None:
+                continue
+
+            candle_dt = _charting_timestamp(stamp)
+            if candle_dt.date() < start_dt.date() or candle_dt.date() > end_dt.date():
+                continue
+
+            records.append({
+                "symbol": requested_symbol,
+                "series": "EQ",
+                "date": candle_dt.strftime("%d-%b-%Y"),
+                "open": pd.to_numeric(open_value, errors="coerce"),
+                "high": pd.to_numeric(high_value, errors="coerce"),
+                "low": pd.to_numeric(low_value, errors="coerce"),
+                "close": pd.to_numeric(close_value, errors="coerce"),
+                "ltp": pd.NA,
+                "prev_close": pd.NA,
+                "volume": pd.to_numeric(volume_value, errors="coerce"),
+                "value": pd.NA,
+                "deliverable": pd.NA,
+                "deliverable_percent": pd.NA,
+                "vwap": pd.NA,
+                "trades": pd.NA,
+            })
+        except (TypeError, ValueError, OverflowError):
+            continue
+
+    if not records:
+        return pd.DataFrame(columns=STOCK_COLUMNS)
+
+    frame = pd.DataFrame(records, columns=STOCK_COLUMNS)
+    frame = frame.drop_duplicates(subset=["date"], keep="last")
+    frame["_date_sort"] = pd.to_datetime(frame["date"], format="%d-%b-%Y", errors="coerce")
+    frame = frame.dropna(subset=["_date_sort"]).sort_values("_date_sort")
+    return frame.drop(columns=["_date_sort"]).reset_index(drop=True)
+
+
+def _download_one_charting_stock(symbol, start, end):
+    """One full-range daily request for one symbol using NSE Charting API."""
+    start_dt = datetime.strptime(start, "%d-%m-%Y").replace(tzinfo=IST)
+    end_dt = datetime.strptime(end, "%d-%m-%Y").replace(
+        hour=23, minute=59, second=59, tzinfo=IST
+    )
+
+    session = chart_requests.Session(impersonate="chrome120")
+    session.headers.update(CHART_HEADERS)
 
     try:
-        async with session.get(url, params=params) as response:
-            if response.status != 200:
-                return symbol, pd.DataFrame()
-            
-            csv_content = await response.text()
-            
-            # Remove BOM if present
-            if csv_content.startswith('\ufeff'):
-                csv_content = csv_content[1:]
-            
-            # Read CSV
-            df = pd.read_csv(StringIO(csv_content))
-            
-            # Clean column names
-            df.columns = df.columns.str.strip()
-            df.columns = df.columns.str.replace('ï»¿', '')
-            
-            # Map columns
-            column_mapping = {
-                'Symbol': 'symbol',
-                'Series': 'series',
-                'Date': 'date',
-                'Prev Close': 'prev_close',
-                'Open Price': 'open',
-                'High Price': 'high',
-                'Low Price': 'low',
-                'Last Price': 'ltp',
-                'Close Price': 'close',
-                'Average Price': 'vwap',
-                'Total Traded Quantity': 'volume',
-                'Turnover ₹': 'value',
-                'No. of Trades': 'trades',
-                'Deliverable Qty': 'deliverable',
-                '% Dly Qt to Traded Qty': 'deliverable_percent'
-            }
-            
-            for old_name, new_name in column_mapping.items():
-                if old_name in df.columns:
-                    df = df.rename(columns={old_name: new_name})
-            
-            # Filter to ONLY the requested symbol
-            if 'symbol' in df.columns:
-                df = df[df['symbol'] == symbol]
-            
-            if 'series' in df.columns:
-                df = df[df['series'] == 'EQ']
-            
-            if df.empty:
-                return symbol, pd.DataFrame()
-            
-            # Convert date to proper format
-            if 'date' in df.columns:
-                try:
-                    df['date'] = pd.to_datetime(df['date'], format='%d-%b-%Y')
-                    df['date'] = df['date'].dt.strftime('%d-%b-%Y')
-                except:
-                    try:
-                        df['date'] = pd.to_datetime(df['date'])
-                        df['date'] = df['date'].dt.strftime('%d-%b-%Y')
-                    except:
-                        pass
-            
-            # Clean numeric columns - remove commas and convert
-            numeric_cols = ['open', 'high', 'low', 'close', 'ltp', 'prev_close',
-                           'volume', 'value', 'deliverable', 'deliverable_percent',
-                           'vwap', 'trades']
-            
-            for col in numeric_cols:
-                if col in df.columns:
-                    df[col] = df[col].astype(str).str.replace(',', '').str.strip()
-                    df[col] = pd.to_numeric(df[col], errors='coerce')
-            
-            # Select and order columns
-            columns = ["symbol", "series", "date", "open", "high", "low", "close",
-                       "ltp", "prev_close", "volume", "value", "deliverable",
-                       "deliverable_percent", "vwap", "trades"]
-            
-            existing_cols = [col for col in columns if col in df.columns]
-            df = df[existing_cols]
-            
-            return symbol, df
+        # Initialise one browser-like session for the charting API.
+        session.get("https://www.nseindia.com", timeout=20)
+        home = session.get(CHART_BASE + "/", timeout=20)
+        home.raise_for_status()
 
-    except Exception:
-        return symbol, pd.DataFrame()
+        info = _charting_symbol_info(session, symbol)
+
+        token_text = f"{info['scripcode']}-{datetime.now(IST).strftime('%d%m%Y')}"
+        token = base64.b64encode(token_text.encode("utf-8")).decode("ascii")
+
+        params = {
+            "fromDate": int(start_dt.timestamp()),
+            "toDate": int(end_dt.timestamp()),
+            "symbol": info["symbol"],
+            "token": token,
+            "symbolType": info["type"],
+            "chartType": "D",
+            "timeInterval": 1,
+        }
+
+        response = session.get(
+            CHART_BASE + "/v1/charts/symbolHistoricalData",
+            params=params,
+            timeout=60,
+        )
+        response.raise_for_status()
+
+        frame = _charting_stock_frame(
+            response.json(), symbol, start_dt, end_dt
+        )
+        return symbol, frame, None
+
+    except Exception as exc:
+        return symbol, pd.DataFrame(columns=STOCK_COLUMNS), str(exc)
+    finally:
+        session.close()
+
 
 async def download_historical(symbols, start, end, extra_days=10, max_concurrent=50, verbose=False):
     """
-    Download historical data for multiple symbols using CSV endpoint (FAST)
-    
-    Args:
-        symbols: List of stock symbols (e.g., ["SBIN", "RELIANCE", "TCS"])
-        start: Start date (DD-MM-YYYY)
-        end: End date (DD-MM-YYYY)
-        extra_days: Extra days before start date (default: 10)
-        max_concurrent: Max concurrent downloads (default: 50)
-        verbose: Show progress (default: False)
-    
-    Returns:
-        List of DataFrames in the SAME ORDER as symbols
+    Download daily stock OHLCV history from NSE Charting API.
+
+    Public function name, arguments, return order and DataFrame columns are
+    preserved. Each symbol is requested in one full date-range API call.
     """
-    
+    if isinstance(symbols, str):
+        symbols = [symbols]
+    symbols = [str(symbol).strip() for symbol in symbols if str(symbol).strip()]
+    if not symbols:
+        return []
+
     if end is None:
-        end = (datetime.now() - timedelta(days=1)).strftime('%d-%m-%Y')
-    
+        end = (datetime.now(IST) - timedelta(days=1)).strftime("%d-%m-%Y")
     if start is None:
-        start_obj = datetime.now() - timedelta(days=5000)
-        start = start_obj.strftime('%d-%m-%Y')
-    
-    user_start = datetime.strptime(start, '%d-%m-%Y')
-    user_end = datetime.strptime(end, '%d-%m-%Y')
+        start = (datetime.now(IST) - timedelta(days=5000)).strftime("%d-%m-%Y")
+
+    user_start = datetime.strptime(start, "%d-%m-%Y")
+    user_end = datetime.strptime(end, "%d-%m-%Y")
+    if user_start > user_end:
+        raise ValueError("start date must be on or before end date")
+
     expanded_start = user_start - timedelta(days=extra_days)
-    
-    # Use 5-year chunks
-    chunk_size_days = 1825  # 5 years
-    chunks = []
-    current_end = user_end
-    
-    while current_end > expanded_start:
-        chunk_start = current_end - timedelta(days=chunk_size_days)
-        if chunk_start < expanded_start:
-            chunk_start = expanded_start
-        if chunk_start >= current_end:
-            break
-        chunks.append({
-            'start': chunk_start.strftime('%d-%m-%Y'),
-            'end': current_end.strftime('%d-%m-%Y')
-        })
-        current_end = chunk_start - timedelta(days=1)
-    
-    connector = aiohttp.TCPConnector(limit=max_concurrent)
-    timeout = aiohttp.ClientTimeout(total=120)
-    
-    async with aiohttp.ClientSession(
-        headers=HEADERS,
-        connector=connector,
-        timeout=timeout
-    ) as session:
-        
-        await session.get("https://www.nseindia.com")
-        await asyncio.sleep(0.3)
-        await session.get("https://www.nseindia.com/report-detail/eq_security")
-        await asyncio.sleep(0.3)
-        
-        # Create all tasks
-        tasks = []
-        for symbol in symbols:
-            for chunk in chunks:
-                tasks.append(fetch_symbol_csv(session, symbol, chunk['start'], chunk['end']))
-        
-        # Execute all tasks concurrently
-        results = await asyncio.gather(*tasks)
-        
-        # Group results by symbol
-        symbol_data = {symbol: [] for symbol in symbols}
-        for sym, df in results:
-            if not df.empty and sym in symbol_data:
-                symbol_data[sym].append(df)
-    
-    # Process each symbol's data
-    result_dfs = []
+    request_start = expanded_start.strftime("%d-%m-%Y")
+
+    results_by_symbol = {}
+    workers = max(1, min(int(max_concurrent), len(symbols)))
+
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        futures = {
+            executor.submit(
+                _download_one_charting_stock,
+                symbol,
+                request_start,
+                user_end.strftime("%d-%m-%Y"),
+            ): symbol
+            for symbol in symbols
+        }
+
+        for future in as_completed(futures):
+            symbol, frame, error = future.result()
+            if error and verbose:
+                print(f"{symbol}: NSE Charting download failed: {error}")
+            elif verbose:
+                print(f"{symbol}: downloaded {len(frame)} daily candles")
+            results_by_symbol[symbol] = frame
+
+    output = []
     for symbol in symbols:
-        if symbol_data[symbol]:
-            df_merged = pd.concat(symbol_data[symbol], ignore_index=True)
-            df_merged = df_merged.drop_duplicates(subset=['date'], keep='first')
-            
-            df_merged['date_obj'] = pd.to_datetime(df_merged['date'], format='%d-%b-%Y')
-            df_merged = df_merged.sort_values('date_obj')
-            
-            mask = (df_merged['date_obj'] >= user_start) & (df_merged['date_obj'] <= user_end)
-            df_final = df_merged[mask].copy()
-            df_final = df_final.drop(columns=['date_obj'])
-            df_final = df_final.reset_index(drop=True)
-            
-            if 'symbol' in df_final.columns:
-                df_final['symbol'] = symbol
-            
-            result_dfs.append(df_final)
-            
-        else:
-            result_dfs.append(pd.DataFrame())
-    return result_dfs
+        frame = results_by_symbol.get(symbol, pd.DataFrame(columns=STOCK_COLUMNS))
+        if not frame.empty:
+            dates = pd.to_datetime(frame["date"], format="%d-%b-%Y", errors="coerce")
+            frame = frame.loc[
+                (dates >= user_start) & (dates <= user_end)
+            ].copy()
+            frame = frame.reset_index(drop=True)
+        output.append(frame)
+
+    return output
+
 
 # ---------------------------------------------------------------------------
 # NSE HISTORICAL INDEX DATA
