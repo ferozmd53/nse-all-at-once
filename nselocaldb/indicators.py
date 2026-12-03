@@ -272,3 +272,59 @@ def add_daily_indicators(
     })
 
     return result
+
+
+
+def add_all_timeframe_indicators(
+    df,
+    *,
+    date_col="date",
+    **indicator_options,
+):
+    """Apply the existing NWE and Constant Mirror indicators independently
+    to each symbol/timeframe group.
+
+    Indicator formulas and defaults are exactly those used by
+    add_daily_indicators. The interval grouping prevents 1m, 5m, 1h,
+    daily and weekly candles from being mixed together.
+    """
+    if not isinstance(df, pd.DataFrame):
+        raise TypeError("df must be a pandas DataFrame")
+    if df.empty:
+        return df.copy()
+    if "interval" not in df.columns:
+        return add_daily_indicators(
+            df, date_col=date_col, **indicator_options
+        )
+
+    required = {"open", "high", "low", "close"}
+    missing = sorted(required.difference(df.columns))
+    if missing:
+        raise ValueError(
+            "Missing required OHLC columns: " + ", ".join(missing)
+        )
+
+    work = df.copy().reset_index(drop=True)
+    work["_indicator_row_order"] = np.arange(len(work))
+    group_columns = [
+        column for column in ("symbol", "interval") if column in work.columns
+    ]
+
+    calculated_groups = []
+    for _, group in work.groupby(group_columns, sort=False, dropna=False):
+        calculated_groups.append(
+            add_daily_indicators(
+                group.drop(columns=["_indicator_row_order"]),
+                date_col=date_col,
+                **indicator_options,
+            ).assign(
+                _indicator_row_order=group["_indicator_row_order"].to_numpy()
+            )
+        )
+
+    if not calculated_groups:
+        return df.copy()
+
+    result = pd.concat(calculated_groups, ignore_index=True)
+    result = result.sort_values("_indicator_row_order", kind="stable")
+    return result.drop(columns=["_indicator_row_order"]).reset_index(drop=True)
