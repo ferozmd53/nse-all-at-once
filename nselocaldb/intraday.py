@@ -364,8 +364,8 @@ def download_intraday_historical(
         return pd.DataFrame(columns=COLUMNS)
     result = pd.concat(output, ignore_index=True)
     result = result.drop_duplicates(subset=["symbol", "interval", "date"], keep="last")
-    result["_sort"] = pd.to_datetime(result["date"], errors="coerce")
-    result = result.sort_values(["symbol", "interval", "_sort"]).drop(columns="_sort")
+    # ISO date strings sort chronologically for both date-only and intraday rows.
+    result = result.sort_values(["symbol", "interval", "date"])
     return result.reset_index(drop=True)
 
 
