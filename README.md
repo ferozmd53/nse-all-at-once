@@ -15,7 +15,7 @@ pip install --upgrade --no-cache-dir git+https://github.com/ferozmd53/nse-all-at
 
 ## Download stock and index history
 
-Use one function for stocks, indices, or a mixed list. The package automatically selects the correct NSE historical-data endpoint.
+Use one function for stocks, indices, or a mixed list. Stock daily OHLCV history is fetched from the NSE Charting API in one full-range request per symbol; index history continues to use the NSE index-history endpoint. The existing function interface, output columns, SQLite cache, and indicator calculations are preserved.
 
 ```python
 import asyncio
