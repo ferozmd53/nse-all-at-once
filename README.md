@@ -9,13 +9,8 @@ Run in Command Prompt:
 **1. Uninstall the existing version**
 
 ```bat
-C:\Python313\python.exe -m pip uninstall nselocaldb -y
-```
-
-**2. Install the latest GitHub version**
-
-```bat
-C:\Python313\python.exe -m pip install --upgrade --no-cache-dir git+https://github.com/ferozmd53/nse-all-at-once.git
+pip uninstall nselocaldb -y
+pip install --upgrade --no-cache-dir git+https://github.com/ferozmd53/nse-all-at-once.git
 ```
 
 ## Download stock and index history
