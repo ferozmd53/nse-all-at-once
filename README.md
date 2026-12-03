@@ -13,9 +13,8 @@ pip uninstall nselocaldb -y
 pip install --upgrade --no-cache-dir git+https://github.com/ferozmd53/nse-all-at-once.git
 ```
 
-## Download stock and index history
+## Download stock and index history and live indicators
 
-Use one function for stocks, indices, or a mixed list. Stock daily OHLCV history is fetched from the NSE Charting API in one full-range request per symbol; index history continues to use the NSE index-history endpoint. The existing function interface, output columns, SQLite cache, and indicator calculations are preserved.
 
 ```python
 import time
