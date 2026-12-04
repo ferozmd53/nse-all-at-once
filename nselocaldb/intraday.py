@@ -167,8 +167,25 @@ def _normalise_payload(payload, symbol, interval, start_ts=None, end_ts=None):
     return frame[COLUMNS].reset_index(drop=True)
 
 
+def _get_with_http_fallback(session, url, **kwargs):
+    """Try the normal browser-like HTTP/2 request, then HTTP/1.1 if it fails."""
+    try:
+        return session.get(url, **kwargs)
+    except Exception as http2_error:
+        try:
+            # NSE occasionally resets HTTP/2 streams. Keep the same session
+            # and cookies, but retry this request over HTTP/1.1.
+            return session.get(url, http_version="v1", **kwargs)
+        except Exception as http1_error:
+            raise ConnectionError(
+                f"HTTP/2 request failed ({http2_error}); "
+                f"HTTP/1.1 fallback failed ({http1_error})"
+            ) from http1_error
+
+
 def _fetch_symbol_info(session, symbol, segment, base):
-    response = session.get(
+    response = _get_with_http_fallback(
+        session,
         base + "/v1/exchanges/symbolsDynamic",
         params={"symbol": symbol, "segment": segment},
         timeout=20,
@@ -208,7 +225,8 @@ def _fetch_candles(session, base, info, interval, start_ts, end_ts):
     last_error = None
     for attempt in range(1, 6):
         try:
-            response = session.get(
+            response = _get_with_http_fallback(
+                session,
                 base + "/v1/charts/symbolHistoricalData",
                 params=params,
                 timeout=30,
@@ -234,8 +252,10 @@ def _fetch_candles(session, base, info, interval, start_ts, end_ts):
         if attempt < 5:
             # Refresh the same browser-like session before the next attempt.
             try:
-                session.get("https://www.nseindia.com", timeout=15)
-                home = session.get(base + "/", timeout=15)
+                _get_with_http_fallback(
+                    session, "https://www.nseindia.com", timeout=15
+                )
+                home = _get_with_http_fallback(session, base + "/", timeout=15)
                 home.raise_for_status()
             except Exception:
                 pass
@@ -296,8 +316,12 @@ def download_intraday_historical(
     session.headers.update(HEADERS)
     try:
         # Match the browser request sequence that was verified against NSE.
-        session.get("https://www.nseindia.com", timeout=20)
-        chart_home = session.get(CHART_BASE + "/", timeout=20)
+        _get_with_http_fallback(
+            session, "https://www.nseindia.com", timeout=20
+        )
+        chart_home = _get_with_http_fallback(
+            session, CHART_BASE + "/", timeout=20
+        )
         chart_home.raise_for_status()
     except Exception as exc:
         session.close()
