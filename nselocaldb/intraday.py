@@ -330,59 +330,123 @@ def download_intraday_historical(
 
     con = _cache_connect(cache_path) if use_cache else None
     output = []
-    try:
-        for requested_symbol in items:
-            info = None
-            lookup_error = None
-            segments = ("EQ", "IDX") if str(segment).upper() == "AUTO" else (str(segment).upper(),)
-            for current_segment in segments:
-                try:
-                    info = _fetch_symbol_info(
-                        session, requested_symbol, current_segment, selected_base
+    pending = []
+    resolved = {}
+    segments = ("EQ", "IDX") if str(segment).upper() == "AUTO" else (str(segment).upper(),)
+
+    def resolve_symbol(requested_symbol):
+        last_error = None
+        for current_segment in segments:
+            try:
+                return _fetch_symbol_info(
+                    session, requested_symbol, current_segment, selected_base
+                )
+            except Exception as exc:
+                last_error = exc
+        raise RuntimeError(str(last_error))
+
+    def download_interval(info, interval):
+        actual_symbol = str(info["symbol"])
+        ranges = (
+            _missing_ranges(con, actual_symbol, interval, start_ts, end_ts)
+            if con else [(start_ts, end_ts)]
+        )
+        success = True
+        for range_start, range_end in ranges:
+            try:
+                fresh = _fetch_candles(
+                    session, selected_base, info, interval, range_start, range_end
+                )
+                if fresh.empty:
+                    raise RuntimeError("NSE returned no candles")
+                output.append(fresh[COLUMNS])
+                if con:
+                    for row in fresh.to_dict("records"):
+                        dt = _as_ist(row["date"])
+                        con.execute(
+                            """INSERT OR REPLACE INTO intraday_candles
+                               (symbol, interval, candle_time, payload)
+                               VALUES (?, ?, ?, ?)""",
+                            (actual_symbol, interval, int(dt.timestamp()),
+                             json.dumps(row, ensure_ascii=False)),
+                        )
+                    con.execute(
+                        """INSERT OR IGNORE INTO intraday_coverage
+                           (symbol, interval, start_time, end_time)
+                           VALUES (?, ?, ?, ?)""",
+                        (actual_symbol, interval, range_start, range_end),
                     )
-                    break
-                except Exception as exc:
-                    lookup_error = exc
-            if info is None:
+                    con.commit()
                 if verbose:
-                    print(f"{requested_symbol}: symbol lookup failed: {lookup_error}")
+                    print(f"{actual_symbol} {interval}: downloaded {len(fresh)} candles")
+            except Exception as exc:
+                success = False
+                if verbose:
+                    print(f"{actual_symbol} {interval}: download failed: {exc}")
+        return success
+
+    try:
+        # Initial pass: process every requested symbol before recovering failures.
+        for requested_symbol in items:
+            try:
+                info = resolve_symbol(requested_symbol)
+                resolved[requested_symbol] = info
+            except Exception as exc:
+                pending.append((requested_symbol, None))
+                if verbose:
+                    print(f"{requested_symbol}: symbol lookup failed: {exc}")
                 continue
-            actual_symbol = str(info["symbol"])
 
             for interval in intervals:
-                frames = []
-                ranges = _missing_ranges(con, actual_symbol, interval, start_ts, end_ts) if con else [(start_ts, end_ts)]
-                for range_start, range_end in ranges:
-                    try:
-                        fresh = _fetch_candles(
-                            session, selected_base, info, interval, range_start, range_end
-                        )
-                        if not fresh.empty:
-                            frames.append(fresh)
-                            if con:
-                                for row in fresh.to_dict("records"):
-                                    dt = _as_ist(row["date"])
-                                    con.execute(
-                                        """INSERT OR REPLACE INTO intraday_candles
-                                           (symbol, interval, candle_time, payload)
-                                           VALUES (?, ?, ?, ?)""",
-                                        (actual_symbol, interval, int(dt.timestamp()),
-                                         json.dumps(row, ensure_ascii=False)),
-                                    )
-                                con.execute(
-                                    """INSERT OR IGNORE INTO intraday_coverage
-                                       (symbol, interval, start_time, end_time)
-                                       VALUES (?, ?, ?, ?)""",
-                                    (actual_symbol, interval, range_start, range_end),
-                                )
-                                con.commit()
-                        if verbose:
-                            print(f"{actual_symbol} {interval}: downloaded {len(fresh)} candles")
-                    except Exception as exc:
-                        if verbose:
-                            print(f"{actual_symbol} {interval}: download failed: {exc}")
+                if not download_interval(info, interval):
+                    pending.append((requested_symbol, interval))
 
-                if con:
+        # Automatic recovery: retry only failed lookups/timeframes.
+        for recovery_round in range(1, 4):
+            if not pending:
+                break
+            if verbose:
+                print(
+                    f"\\nRECOVERY ROUND {recovery_round}/3: "
+                    f"retrying {len(pending)} failed requests"
+                )
+            time.sleep(recovery_round * 2)
+            retry_queue = pending
+            pending = []
+
+            for requested_symbol, interval in retry_queue:
+                info = resolved.get(requested_symbol)
+                if info is None:
+                    try:
+                        info = resolve_symbol(requested_symbol)
+                        resolved[requested_symbol] = info
+                    except Exception as exc:
+                        pending.append((requested_symbol, interval))
+                        if verbose:
+                            print(f"{requested_symbol}: lookup retry failed: {exc}")
+                        continue
+
+                    # A recovered lookup unlocks all requested intervals.
+                    if interval is None:
+                        for retry_interval in intervals:
+                            if not download_interval(info, retry_interval):
+                                pending.append((requested_symbol, retry_interval))
+                        continue
+
+                if interval is not None and not download_interval(info, interval):
+                    pending.append((requested_symbol, interval))
+
+        if verbose and pending:
+            print("\\nFINAL UNRECOVERED FAILURES:")
+            for requested_symbol, interval in pending:
+                label = "symbol lookup" if interval is None else interval
+                print(f"{requested_symbol} {label}: still failed after recovery")
+
+        # Read cached rows once at the end; successful cached ranges are not fetched again.
+        if con:
+            for requested_symbol, info in resolved.items():
+                actual_symbol = str(info["symbol"])
+                for interval in intervals:
                     cached_rows = con.execute(
                         """SELECT payload FROM intraday_candles
                            WHERE symbol=? AND interval=? AND candle_time>=? AND candle_time<=?
@@ -390,11 +454,9 @@ def download_intraday_historical(
                         (actual_symbol, interval, start_ts, end_ts),
                     ).fetchall()
                     if cached_rows:
-                        frames.append(pd.DataFrame([json.loads(x[0]) for x in cached_rows]))
-                if frames:
-                    merged = pd.concat(frames, ignore_index=True)
-                    merged = merged.drop_duplicates(subset=["symbol", "interval", "date"], keep="last")
-                    output.append(merged[COLUMNS])
+                        output.append(
+                            pd.DataFrame([json.loads(x[0]) for x in cached_rows])[COLUMNS]
+                        )
     finally:
         if con:
             con.close()
