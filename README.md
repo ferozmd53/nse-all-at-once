@@ -9,6 +9,7 @@ Run in Command Prompt:
 **1. Uninstall the existing version**
 
 ```bat
+#Restored commit: 1af4b499a1cd1a6a2c21f45e04d84776b17cab95
 pip uninstall nselocaldb -y
 pip install --upgrade --no-cache-dir git+https://github.com/ferozmd53/nse-all-at-once.git
 ```
