@@ -771,14 +771,14 @@ async def download_market_historical(
     max_concurrent=50,
     verbose=False,
     use_cache=True,
-    cache_path="nse_history_cache.sqlite3"
+    cache_path="market_data_cache.db"
 ):
     """
     Download stock/index history using a persistent SQLite cache.
 
     Existing cached date ranges are read locally. Only date ranges not already
     covered in SQLite are requested from NSE. The cache is stored in
-    nse_history_cache.sqlite3 in the current working directory by default.
+    market_data_cache.db in the current working directory by default.
 
     Set use_cache=False to force a fresh download.
     """
