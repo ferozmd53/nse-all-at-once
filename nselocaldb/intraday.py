@@ -271,7 +271,7 @@ def download_intraday_historical(
     end=None,
     intervals=("1m", "5m", "15m", "1h"),
     segment="EQ",
-    cache_path="nse_history_cache.sqlite3",
+    cache_path="market_data_cache.db",
     use_cache=True,
     verbose=False,
 ):
@@ -477,7 +477,7 @@ def download_all_timeframes(
     end=None,
     intervals=("1m", "5m", "15m", "1h", "1d", "1w"),
     segment="AUTO",
-    cache_path="nse_history_cache.sqlite3",
+    cache_path="market_data_cache.db",
     use_cache=True,
     verbose=False,
     include_indicators=True,
