@@ -210,7 +210,7 @@ def _refresh_indicators(con, symbol, interval):
 
 
 def get_live_data(items=None, intervals=LIVE_INTERVALS, limit=500,
-                  cache_path="nse_history_cache.sqlite3"):
+                  cache_path="market_data_cache.db"):
     """Read the newest stored OHLCV candles from SQLite without network access."""
     symbols = [items] if isinstance(items, str) else list(items or [])
     con = _connect(cache_path)
@@ -230,7 +230,7 @@ def get_live_data(items=None, intervals=LIVE_INTERVALS, limit=500,
 
 
 def get_live_indicators(items=None, intervals=LIVE_INTERVALS, limit=1,
-                        cache_path="nse_history_cache.sqlite3"):
+                        cache_path="market_data_cache.db"):
     """Read the latest stored indicator rows from SQLite without network access."""
     symbols = [items] if isinstance(items, str) else list(items or [])
     con = _connect(cache_path)
@@ -294,7 +294,7 @@ def _fetch_live_candles(session, info, start_ts, end_ts):
 
 
 def run_live(items, poll_seconds=5, history_days=5,
-             intervals=LIVE_INTERVALS, cache_path="nse_history_cache.sqlite3",
+             intervals=LIVE_INTERVALS, cache_path="market_data_cache.db",
              segment="EQ", stop_event=None, verbose=True):
     """Poll NSE's verified 1-minute chart endpoint and persist live candles.
 
