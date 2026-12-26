@@ -20,6 +20,7 @@ from curl_cffi import requests
 
 from .intraday import (
     CHART_BASE, HEADERS, IST, NSE_CHART_OFFSET, _normalise_payload, _fetch_symbol_info,
+    _regular_session,
 )
 from .indicators import add_daily_indicators
 
@@ -144,20 +145,19 @@ def _sync_existing_history(con, symbols):
     con.commit()
 
 
-def _read_frame(con, symbol, interval, limit=None):
+def _read_frame(con, symbol, interval, limit=None, session_only=True):
     sql = """SELECT payload FROM live_candles
              WHERE symbol=? AND interval=? ORDER BY candle_time"""
     args = [symbol, interval]
-    if limit:
-        sql = """SELECT payload FROM (
-                   SELECT payload, candle_time FROM live_candles
-                   WHERE symbol=? AND interval=? ORDER BY candle_time DESC LIMIT ?
-                 ) ORDER BY candle_time"""
-        args.append(int(limit))
     rows = con.execute(sql, args).fetchall()
     if not rows:
         return pd.DataFrame(columns=OHLCV)
-    return pd.DataFrame([json.loads(row[0]) for row in rows])
+    frame = pd.DataFrame([json.loads(row[0]) for row in rows])
+    if session_only:
+        frame = _regular_session(frame)
+    if limit:
+        frame = frame.tail(int(limit)).reset_index(drop=True)
+    return frame
 
 
 def _aggregate_minutes(one_minute, interval):
@@ -244,10 +244,13 @@ def get_live_indicators(items=None, intervals=LIVE_INTERVALS, limit=1,
                 rows = con.execute(
                     """SELECT payload FROM live_indicators
                        WHERE symbol=? AND interval=?
-                       ORDER BY candle_time DESC LIMIT ?""",
-                    (symbol, interval, int(limit)),
+                       ORDER BY candle_time""",
+                    (symbol, interval),
                 ).fetchall()
-                result.extend(json.loads(row[0]) for row in reversed(rows))
+                if rows:
+                    frame = pd.DataFrame([json.loads(row[0]) for row in rows])
+                    frame = _regular_session(frame).tail(int(limit))
+                    result.extend(frame.to_dict("records"))
         return pd.DataFrame(result)
     finally:
         con.close()
@@ -365,7 +368,12 @@ def run_live(items, poll_seconds=5, history_days=5,
                         for interval in intervals:
                             if interval == "1m":
                                 continue
-                            aggregated = _aggregate_minutes(base, interval)
+                            # The daily candle keeps the after-hours close.
+                            source = (
+                                _read_frame(con, actual, "1m", session_only=False)
+                                if interval == "1d" else base
+                            )
+                            aggregated = _aggregate_minutes(source, interval)
                             _store_frame(con, aggregated, interval)
 
                         latest = {}
@@ -373,7 +381,7 @@ def run_live(items, poll_seconds=5, history_days=5,
                             latest[interval] = _refresh_indicators(con, actual, interval)
 
                         if verbose:
-                            latest_1m = one_minute.iloc[-1]
+                            latest_1m = base.iloc[-1]
                             print(
                                 f"{actual} | {latest_1m['date']} | "
                                 f"O:{latest_1m['open']} H:{latest_1m['high']} "

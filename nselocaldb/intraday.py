@@ -108,6 +108,20 @@ def _missing_ranges(con, symbol, interval, start_ts, end_ts):
     return [(a, b) for a, b in missing if a <= b]
 
 
+def _regular_session(frame):
+    """Keep intraday candles starting 09:15 up to before 15:30 IST.
+
+    Daily and weekly rows are returned unchanged.
+    """
+    if frame.empty:
+        return frame
+    clock = frame["date"].astype(str).str[11:19]
+    keep = frame["interval"].isin(("1d", "1w")) | (
+        (clock >= "09:15:00") & (clock < "15:30:00")
+    )
+    return frame[keep].reset_index(drop=True)
+
+
 def _normalise_payload(payload, symbol, interval, start_ts=None, end_ts=None):
     if isinstance(payload, dict):
         rows = payload.get("data", [])
@@ -469,6 +483,8 @@ def download_intraday_historical(
         return pd.DataFrame(columns=COLUMNS)
     result = pd.concat(output, ignore_index=True)
     result = result.drop_duplicates(subset=["symbol", "interval", "date"], keep="last")
+    # Drop after-hours candles before indicators are calculated.
+    result = _regular_session(result)
     # ISO date strings sort chronologically for both date-only and intraday rows.
     result = result.sort_values(["symbol", "interval", "date"])
     return result.reset_index(drop=True)
