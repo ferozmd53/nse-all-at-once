@@ -19,6 +19,8 @@ from curl_cffi import requests
 
 IST = ZoneInfo("Asia/Kolkata")
 CHART_BASE = "https://charting.nseindia.in"
+# NSE Charting stamps are IST clock time stored as if it were UTC.
+NSE_CHART_OFFSET = 19800  # 5h30m in seconds
 INTERVALS = {
     "1m": ("I", 60),
     "5m": ("I", 300),
@@ -137,6 +139,7 @@ def _normalise_payload(payload, symbol, interval, start_ts=None, end_ts=None):
             stamp = float(stamp)
             if stamp > 10_000_000_000:
                 stamp /= 1000.0
+            stamp -= NSE_CHART_OFFSET  # to a true Unix timestamp
             if start_ts is not None and stamp < start_ts:
                 continue
             if end_ts is not None and stamp > end_ts:
@@ -215,7 +218,7 @@ def _fetch_candles(session, base, info, interval, start_ts, end_ts):
     params = {
         "token": token,
         "fromDate": int(start_ts),
-        "toDate": int(end_ts),
+        "toDate": int(end_ts) + NSE_CHART_OFFSET,
         "symbol": info["symbol"],
         "symbolType": info["type"],
         "chartType": chart_type,

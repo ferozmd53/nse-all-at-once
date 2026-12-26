@@ -19,7 +19,7 @@ import pandas as pd
 from curl_cffi import requests
 
 from .intraday import (
-    CHART_BASE, HEADERS, IST, _normalise_payload, _fetch_symbol_info,
+    CHART_BASE, HEADERS, IST, NSE_CHART_OFFSET, _normalise_payload, _fetch_symbol_info,
 )
 from .indicators import add_daily_indicators
 
@@ -261,7 +261,7 @@ def _fetch_live_candles(session, info, start_ts, end_ts):
     params = {
         "token": token,
         "fromDate": int(start_ts),
-        "toDate": int(end_ts),
+        "toDate": int(end_ts) + NSE_CHART_OFFSET,
         "symbol": info["symbol"],
         "symbolType": info["type"],
         "chartType": "I",
