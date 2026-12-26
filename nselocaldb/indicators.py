@@ -103,6 +103,88 @@ def _constant_mirror(frame, length=5, multiplier=1.4, smooth_length=1, threshold
     return result
 
 
+
+def _mirror_atr_columns(group):
+    """Calculate Blue Support, Orange Support and Green Mirror Upper."""
+    length = 5
+    multiplier = 1.6
+    atr_length = 14
+    min_dist = 1.5
+    step_atr = 1.0
+
+    src_sma = group["open"].astype(float)
+    src_floor = group["low"].astype(float)
+    src_ceil = group["high"].astype(float)
+    src_price = group["open"].astype(float)
+
+    sma = src_sma.rolling(length).mean()
+    std = src_sma.rolling(length).std(ddof=0)
+    upper = sma + multiplier * std
+    lower = sma - multiplier * std
+
+    previous_close = group["close"].shift(1)
+    true_range = pd.concat(
+        [
+            group["high"] - group["low"],
+            (group["high"] - previous_close).abs(),
+            (group["low"] - previous_close).abs(),
+        ],
+        axis=1,
+    ).max(axis=1)
+
+    atr_values = np.full(len(group), np.nan, dtype=float)
+    tr_values = true_range.to_numpy(dtype=float)
+    if len(group) >= atr_length:
+        atr_values[atr_length - 1] = np.nanmean(tr_values[:atr_length])
+        for i in range(atr_length, len(group)):
+            atr_values[i] = (
+                atr_values[i - 1] * (atr_length - 1) + tr_values[i]
+            ) / atr_length
+    atr = pd.Series(atr_values, index=group.index)
+
+    mirror_upper = 2.0 * src_floor - upper
+    mirror_lower = 2.0 * src_ceil - lower
+    support_level = np.minimum(mirror_upper, src_price - min_dist * atr)
+    resistance_level = np.maximum(mirror_lower, src_price + min_dist * atr)
+
+    blue_support = np.full(len(group), np.nan, dtype=float)
+    orange_support = np.full(len(group), np.nan, dtype=float)
+    s_values = support_level.to_numpy(dtype=float)
+    r_values = resistance_level.to_numpy(dtype=float)
+    p_values = src_price.to_numpy(dtype=float)
+    a_values = atr.to_numpy(dtype=float)
+
+    for i in range(len(group)):
+        s, r, p, a = s_values[i], r_values[i], p_values[i], a_values[i]
+        if np.isnan(s) or np.isnan(r) or np.isnan(p):
+            continue
+
+        previous_blue = blue_support[i - 1] if i else np.nan
+        prior_blue = s if np.isnan(previous_blue) else previous_blue
+        blue_support[i] = s if s > prior_blue or p < prior_blue else prior_blue
+
+        if np.isnan(a):
+            continue
+        previous_orange = orange_support[i - 1] if i else np.nan
+        prior_orange = s if np.isnan(previous_orange) else previous_orange
+        candidate = s if s > prior_orange or p < prior_orange else prior_orange
+        orange_support[i] = (
+            candidate
+            if abs(candidate - prior_orange) >= step_atr * a or p < prior_orange
+            else prior_orange
+        )
+
+    green_source = group["high"].astype(float)
+    green_sma = green_source.rolling(5).mean()
+    green_std = green_source.rolling(5).std(ddof=0)
+    green_lower = green_sma - 1.7 * green_std
+    green_mirror_upper = 2.0 * group["open"].astype(float) - green_lower
+
+    group["Blue_Support"] = blue_support
+    group["Orange_Support"] = orange_support
+    group["Green_Mirror_Upper"] = green_mirror_upper.to_numpy(dtype=float)
+    return group
+
 def _calculate_group(
     group,
     source,
@@ -142,6 +224,7 @@ def _calculate_group(
     group["constant_mirror_sell"] = np.where(
         group["open"] < group["constant_mirror"], "SELL", ""
     )
+    group = _mirror_atr_columns(group)
     return group
 
 
@@ -193,6 +276,9 @@ def add_daily_indicators(
     result["nwe_sell"] = False
     result["constant_mirror"] = np.nan
     result["constant_mirror_sell"] = ""
+    result["Blue_Support"] = np.nan
+    result["Orange_Support"] = np.nan
+    result["Green_Mirror_Upper"] = np.nan
 
     if date_col in result.columns:
         dates = pd.to_datetime(result[date_col], errors="coerce")
@@ -210,7 +296,8 @@ def add_daily_indicators(
 
     output_columns = [
         "nwe", "nwe_upper", "nwe_lower", "nwe_buy", "nwe_sell",
-        "constant_mirror", "constant_mirror_sell"
+        "constant_mirror", "constant_mirror_sell",
+        "Blue_Support", "Orange_Support", "Green_Mirror_Upper"
     ]
     for positions in groups:
         positions = np.asarray(positions, dtype=int)
