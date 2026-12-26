@@ -329,9 +329,13 @@ def add_daily_indicators(
     result["constant_mirror_sell"] = result["constant_mirror_sell"].fillna("")
 
     # Round calculated indicator values to 2 decimal places; keep raw OHLC data unchanged.
-    result[["nwe", "nwe_upper", "nwe_lower", "constant_mirror"]] = result[
-        ["nwe", "nwe_upper", "nwe_lower", "constant_mirror"]
-    ].round(2)
+    result[[
+        "nwe", "nwe_upper", "nwe_lower", "constant_mirror",
+        "Blue_Support", "Orange_Support", "Green_Mirror_Upper",
+    ]] = result[[
+        "nwe", "nwe_upper", "nwe_lower", "constant_mirror",
+        "Blue_Support", "Orange_Support", "Green_Mirror_Upper",
+    ]].round(2)
 
     # Add simple close-position checks against the NWE bands.
     # The matching column contains "above" or "below"; otherwise it stays blank.
@@ -357,12 +361,12 @@ def add_daily_indicators(
         "constant_mirror": "mirror",
         "constant_mirror_sell": "mirror_sell",
         "Green_Mirror_Upper": "GREEN_LINE",
-        "Blue_Support": "BLUE_SUP",
-        "Orange_Support": "ORANGE_SUP",
+        "Blue_Support": "ORANGE_SUP",
+        "Orange_Support": "BLUE_SUP",
     })
 
     # Keep the three new indicators as the final columns in this exact order.
-    final_indicator_columns = ["GREEN_LINE", "BLUE_SUP", "ORANGE_SUP"]
+    final_indicator_columns = ["GREEN_LINE", "ORANGE_SUP", "BLUE_SUP"]
     result = result[
         [column for column in result.columns if column not in final_indicator_columns]
         + final_indicator_columns
