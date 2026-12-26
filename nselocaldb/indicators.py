@@ -361,12 +361,12 @@ def add_daily_indicators(
         "constant_mirror": "mirror",
         "constant_mirror_sell": "mirror_sell",
         "Green_Mirror_Upper": "GREEN_LINE",
-        "Blue_Support": "ORANGE_SUP",
-        "Orange_Support": "BLUE_SUP",
+        "Blue_Support": "BLUE_SUP",
+        "Orange_Support": "ORANGE_SUP",
     })
 
     # Keep the three new indicators as the final columns in this exact order.
-    final_indicator_columns = ["GREEN_LINE", "ORANGE_SUP", "BLUE_SUP"]
+    final_indicator_columns = ["GREEN_LINE", "BLUE_SUP", "ORANGE_SUP"]
     result = result[
         [column for column in result.columns if column not in final_indicator_columns]
         + final_indicator_columns
