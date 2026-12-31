@@ -3,3 +3,5 @@ curl_cffi
 numpy
 pandas
 requests
+NorenRestApiPy
+xlwings
