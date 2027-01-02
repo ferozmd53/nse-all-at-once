@@ -17,4 +17,7 @@ setup(
         "requests",
     ],
     python_requires=">=3.9",
+    extras_require={
+        "shoonya": ["NorenRestApiPy", "xlwings"],
+    },
 )
