@@ -60,7 +60,7 @@ indicator calculations.
 ### Install the optional Windows dependencies
 
 ```bat
-pip install "nselocaldb[shoonya]"
+pip install --upgrade --no-cache-dir "git+https://github.com/ferozmd53/nse-all-at-once.git#egg=nselocaldb[shoonya]"
 ```
 
 Keep your existing `VII_CLASS.xlsm` workbook open in Excel. By default the
