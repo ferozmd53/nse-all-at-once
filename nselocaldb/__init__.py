@@ -21,3 +21,20 @@ __all__ = [
     "get_live_indicators",
     "symbols",
 ]
+
+# Optional Shoonya integration (third-party SDK and xlwings are imported lazily).
+from .shoonya import (
+    connect as connect_shoonya,
+    ShoonyaSession,
+    ShoonyaWebSocket,
+    resolve_instrument as resolve_shoonya_instrument,
+    place_market_order as place_shoonya_market_order,
+)
+
+__all__ += [
+    "connect_shoonya",
+    "ShoonyaSession",
+    "ShoonyaWebSocket",
+    "resolve_shoonya_instrument",
+    "place_shoonya_market_order",
+]
