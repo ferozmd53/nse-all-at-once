@@ -35,7 +35,9 @@ class ShoonyaExcel:
             for index, value in enumerate(values) if value not in (None, "")
         }
         start = self._sheet.range(self.output_start_cell)
-        start.value = self.HEADERS
+        self._output_row = start.row
+        self._output_col = start.column
+        start.value = [self.HEADERS]
         return list(self._row_by_symbol)
 
     def update_ticks(self, latest_by_symbol):
@@ -55,5 +57,9 @@ class ShoonyaExcel:
                     tick.get("v", tick.get("volume", "")),
                     stamp,
                 ]]
-                self._sheet.range(f"B{row}:G{row}").value = values
+                first = self._xw.utils.col_name(self._output_col)
+                last = self._xw.utils.col_name(self._output_col + len(self.HEADERS) - 1)
+                self._sheet.range(
+                    f"{first}{row}:{last}{row}"
+                ).value = values
             self._book.save()
