@@ -94,33 +94,32 @@ def validate_jkey(user_id, password, jkey, api=None):
 def connect(capture_timeout=25, receiver=None):
     """Reuse LOGIN!B20; recapture from the existing Shoonya Chrome tab if needed.
 
-    LOGIN!B7 (AUTH_CODE) is read as part of the workbook credentials but is
-    not substituted for the browser jKey. A fresh web login, if required,
-    must be completed in the existing Shoonya browser session before capture.
+    LOGIN!B7 (AUTH_CODE) is read but is not a jKey. This web-session flow
+    authenticates with the browser-captured jKey; if Shoonya requires a new
+    interactive login, complete that login in the existing browser tab and
+    rerun connect() so the extension can capture its new jKey.
     """
     user_id, password, _auth_code = _read_login_values()
     if not user_id or not password:
         raise ValueError("LOGIN!B3 (user ID) and B4 (password) must be filled.")
 
     receiver = receiver or JKeyReceiver()
+    saved = receiver.read_excel_jkey()
+    if saved:
+        status, detail = validate_jkey(user_id, password, saved)
+        if status == "VALID":
+            return ShoonyaSession(
+                api=_new_api(user_id, password, saved),
+                user_id=user_id,
+                account_id=user_id,
+                jkey=saved,
+            )
+
+    # Only start the local receiver and ask Chrome for a new capture when the
+    # saved key is absent or has failed validation. A valid cached key does
+    # not touch Chrome or start another local server.
     try:
         receiver.start()
-        saved = receiver.read_excel_jkey()
-        if saved:
-            status, detail = validate_jkey(user_id, password, saved)
-            if status == "VALID":
-                return ShoonyaSession(
-                    api=_new_api(user_id, password, saved),
-                    user_id=user_id,
-                    account_id=user_id,
-                    jkey=saved,
-                )
-            if status == "UNKNOWN":
-                raise RuntimeError(
-                    "Saved jKey validation was inconclusive; it was not discarded. "
-                    f"Shoonya response: {detail}"
-                )
-
         print("Saved jKey is missing or expired. Requesting capture from the existing Shoonya Chrome tab...")
         receiver.request_capture(reload_tab=True)
         captured = receiver.wait_for_key(timeout=capture_timeout)
@@ -139,5 +138,4 @@ def connect(capture_timeout=25, receiver=None):
             jkey=captured,
         )
     finally:
-        if receiver is not None:
-            receiver.close()
+        receiver.close()
